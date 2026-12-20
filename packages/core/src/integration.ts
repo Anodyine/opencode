@@ -827,6 +827,8 @@ const layer = Layer.effect(
           if (!credential) return undefined
           if (credential.value.type !== "oauth") return credential.value
           const method = implementationFor(credential.integrationID, credential.value.methodID)
+          if (!method?.refresh && credential.refreshPending)
+            return yield* new AuthorizationError({ cause: new Credential.RefreshInterrupted() })
           if (!method?.refresh || !Credential.expiring(credential.value, yield* Clock.currentTimeMillis))
             return credential.value
           return yield* authorize(

@@ -1,7 +1,7 @@
 export * as Credential from "./credential.js"
 
 import { and, asc, desc, eq, sql, type SQL } from "drizzle-orm"
-import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, Schema } from "effect"
+import { Cause, Clock, Context, Duration, Effect, Equal, Fiber, Layer, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { CredentialLegacy } from "@opencode/schema/credential-legacy"
 import { Integration } from "@opencode/schema/integration"
@@ -38,7 +38,14 @@ export class Info extends Schema.Class<Info>("Credential.Info")({
   integrationID: Integration.ID,
   label: Schema.String,
   value: Value,
+  refreshPending: Schema.optional(Schema.Literal(true)),
 }) {}
+
+export class RefreshInterrupted extends Error {
+  constructor() {
+    super("OAuth refresh was interrupted. Sign in again to continue.")
+  }
+}
 
 export interface Interface {
   /** Returns every stored credential. */
@@ -77,7 +84,10 @@ export interface Interface {
   /** Selects a stored credential for its integration. */
   readonly activate: (id: ID) => Effect.Effect<void>
   /** Updates the label or secret value of a stored credential. */
-  readonly update: (id: ID, updates: Partial<Pick<Info, "label" | "value">>) => Effect.Effect<void>
+  readonly update: (
+    id: ID,
+    updates: Partial<Pick<Info, "label" | "value">> | { ifCurrent: OAuth; value: OAuth },
+  ) => Effect.Effect<void>
   /** Removes a stored credential. */
   readonly remove: (id: ID) => Effect.Effect<void>
 }
@@ -102,6 +112,7 @@ const layer = Layer.effect(
         integrationID: row.integration_id,
         label: row.label,
         value: decode(row.value),
+        ...(row.value.refreshPending === undefined ? {} : { refreshPending: true }),
       })
     }
     const storedRows = (rows: ReadonlyArray<typeof CredentialTable.$inferSelect>) =>
@@ -172,8 +183,7 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (!row?.integrationID || row.value.type !== "oauth") return
-      if (row.value.refreshPending !== undefined)
-        return yield* Effect.fail(new Error("OAuth refresh was interrupted. Sign in again to continue."))
+      if (row.value.refreshPending !== undefined) return yield* Effect.fail(new RefreshInterrupted())
       return { integrationID: row.integrationID, value: decodeOAuth(row.value), raw: row.raw }
     })
 
@@ -311,6 +321,12 @@ const layer = Layer.effect(
         }
       }),
       update: Effect.fn("Credential.update")(function* (id, updates) {
+        // A delayed migration must never restore a grant after another worker claimed or replaced it.
+        if ("ifCurrent" in updates) {
+          const current = yield* readOAuth(id).pipe(Effect.orElseSucceed(() => undefined))
+          if (current && Equal.equals(current.value, updates.ifCurrent)) yield* replace(id, current.raw, updates.value)
+          return
+        }
         if (updates.label === undefined && updates.value === undefined) return
         const credential = yield* db
           .select({ integrationID: CredentialTable.integration_id, label: CredentialTable.label })

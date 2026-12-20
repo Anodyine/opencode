@@ -545,6 +545,47 @@ describe("ChatGPTPlugin", () => {
     }),
   )
 
+  it.effect("a slow legacy login migration cannot restore a grant another worker spent", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const plugin = yield* Plugin.Service
+      const host = yield* PluginHost.make(plugin, ChatGPTPlugin.id)
+      const legacy = Credential.OAuth.make({
+        type: "oauth",
+        methodID: Integration.MethodID.make("chatgpt-browser"),
+        access: "old",
+        refresh: "single-use",
+        expires: Number.MAX_SAFE_INTEGER,
+        metadata: { clientID: "oaiapp_slow" },
+      })
+      const saved = yield* credentials.create({ integrationID: Integration.ID.make("openai"), value: legacy })
+      const storage = {
+        ...host.storage,
+        get: (key: string) =>
+          Effect.gen(function* () {
+            // The second worker migrates and tries to refresh while this one reads its model cache.
+            if (key === "models:oaiapp_slow") {
+              yield* credentials.update(saved.id, {
+                value: { ...legacy, methodID: Integration.MethodID.make("chatgpt-token-sharing") },
+              })
+              yield* credentials
+                .refresh(saved.id, {
+                  rotating: true,
+                  stale: () => true,
+                  refresh: () => Effect.fail(new Error("lost reply")),
+                })
+                .pipe(Effect.flip, Effect.orDie)
+            }
+            return yield* host.storage.get(key)
+          }),
+      }
+      yield* ChatGPTPlugin.effect({ ...host, storage }).pipe(
+        Effect.provideService(HttpClient.HttpClient, unavailableModels),
+      )
+      expect(yield* credentials.get(saved.id)).toMatchObject({ refreshPending: true, value: { refresh: "" } })
+    }),
+  )
+
   it.effect("moves only token-sharing credentials to the new method ID and caches their saved models", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service
