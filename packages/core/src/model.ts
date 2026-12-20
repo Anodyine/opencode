@@ -368,9 +368,9 @@ const layer = Layer.effect(
         if (configured) {
           const match = enabled(configured)
           if (match) return match
-          // When the configured model's provider reports a confirmed auth problem (`needs_auth`),
+          // When the configured model's provider reports an auth problem or pending lookup,
           // preserve the configured model instead of substituting another model or provider.
-          if (input?.needsAuth.has(configured.providerID))
+          if (input?.authUnavailable.has(configured.providerID))
             return Info.default(configured.providerID, configured.modelID)
         }
         // Without a configured default, follow the last unarchived top-level Session, across all projects.
@@ -382,10 +382,13 @@ const layer = Layer.effect(
           .limit(1)
           .get()
           .pipe(Effect.orDie)
-        return (
-          enabled(recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined) ??
-          value.available.find(supportsText)
-        )
+        if (recent?.model) {
+          const match = enabled({ providerID: recent.model.providerID, modelID: recent.model.id })
+          if (match) return match
+          const recentProvider = Provider.ID.make(recent.model.providerID)
+          if (input?.authUnavailable.has(recentProvider)) return Info.default(recentProvider, ID.make(recent.model.id))
+        }
+        return value.available.find(supportsText)
       }),
       small: Effect.fn("Model.small")(function* (providerID) {
         const value = yield* read()

@@ -33,7 +33,9 @@ export class InvalidAdditionalDirectoryError extends Schema.TaggedError<InvalidA
   { directory: Schema.String },
 ) {}
 
-export class AuthRequiredError extends Schema.TaggedError<AuthRequiredError>()("ACPAuthRequiredError", {}) {}
+export class AuthRequiredError extends Schema.TaggedError<AuthRequiredError>()("ACPAuthRequiredError", {
+  reason: Schema.optional(Schema.String),
+}) {}
 
 export class UnknownAuthMethodError extends Schema.TaggedError<UnknownAuthMethodError>()("ACPUnknownAuthMethodError", {
   methodId: Schema.String,
@@ -113,7 +115,7 @@ export function toRequestError(error: Error): RequestError {
         `additional directory must be an absolute path without glob characters: ${error.directory}`,
       )
     case "ACPAuthRequiredError":
-      return RequestError.authRequired({}, "provider authentication required")
+      return RequestError.authRequired({}, error.reason || "provider authentication required")
     case "ACPUnknownAuthMethodError":
       return RequestError.invalidParams({ methodId: error.methodId }, `unknown auth method: ${error.methodId}`)
     case "ACPInvalidRequestError":

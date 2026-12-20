@@ -2,13 +2,12 @@ export * as SessionRunnerModel from "./model.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { LanguageModel } from "@opencode/ai/effect"
-import { Model } from "@opencode/schema/model"
 import { Context, Effect, Layer, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Agent } from "../../agent.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
-import { Model as ModelService } from "../../model.js"
+import { Model } from "../../model.js"
 import { ModelResolver } from "../../model-resolver.js"
 import { PluginHooks } from "../../plugin/hooks.js"
 import { Provider } from "../../provider.js"
@@ -94,7 +93,7 @@ const layer = Layer.effect(
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
     const integrations = yield* Integration.Service
-    const catalog = yield* ModelService.Service
+    const catalog = yield* Model.Service
     const unavailable = (ref: Model.Ref) =>
       Effect.gen(function* () {
         // A provider whose login failed or uses an identity may expose no models; surface its auth failure first.
@@ -122,6 +121,8 @@ const layer = Layer.effect(
       const agent = (yield* agents.select(session.agent)).info?.model
       const preferred = agent && (yield* find(agent))
       if (preferred) return { info: preferred, variant: agent.variant }
+      if (agent && (yield* providers.available()).some((provider) => provider.id === agent.providerID))
+        return yield* unavailable(agent)
       // The server default follows the latest Session used anywhere, so a Session without a model stays on the model
       // its last step ran on instead of moving to a newer default mid-conversation.
       const ran = yield* store.lastModel(session.id)
@@ -131,9 +132,10 @@ const layer = Layer.effect(
         return yield* unavailable(ran)
       const configured = yield* catalog.default()
       if (configured) {
-        const info = yield* find(Model.Ref.make({ providerID: configured.providerID, id: configured.id }))
+        const ref = Model.Ref.make({ providerID: configured.providerID, id: configured.id })
+        const info = yield* find(ref)
         if (info) return { info, variant: undefined }
-        return yield* unavailable(Model.Ref.make({ providerID: configured.providerID, id: configured.id }))
+        return yield* unavailable(ref)
       }
       const info = yield* resolver.fallback()
       if (info) return { info, variant: undefined }
@@ -176,6 +178,6 @@ export const node = makeLocationNode({
     Provider.node,
     Identity.node,
     Integration.node,
-    ModelService.node,
+    Model.node,
   ],
 })

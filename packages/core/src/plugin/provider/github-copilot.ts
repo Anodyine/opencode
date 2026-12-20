@@ -189,7 +189,6 @@ export const GithubCopilotPlugin = define({
       connection: NonNullable<Effect.Success<ReturnType<typeof ctx.integration.connection.active>>>,
       credential: Credential.Value,
       options: ProviderRefresh.Options,
-      reuseChecked = false,
     ) {
       const token = copilotToken(credential)
       if (!token) return undefined
@@ -202,7 +201,6 @@ export const GithubCopilotPlugin = define({
         checked = { key: account, result }
         return { token, metadata, result }
       }
-      if (reuseChecked && checked?.key === account) return { token, metadata, result: checked.result }
       const result: Account = yield* cache
         .get({
           key: account,
@@ -239,10 +237,9 @@ export const GithubCopilotPlugin = define({
         if (!connection || !credential) return { connection, value: {}, poll: false }
         const status = yield* checkAccount(connection, credential, options)
         if (!status) return { connection, value: {}, poll: false }
-        const { token, metadata, result } = status
-        const problem = accountProblem(result.state)
+        const problem = accountProblem(status.result.state)
         if (problem) return { connection, value: { connection, problem } }
-        const url = result.endpoint || copilotBaseURL(metadata)
+        const url = status.result.endpoint || copilotBaseURL(status.metadata)
         const headers = (yield* providers.get(Provider.ID.githubCopilot))?.headers ?? {}
         const key = modelsKey(connection, url, headers)
         const discovery = yield* Effect.all(
@@ -293,7 +290,7 @@ export const GithubCopilotPlugin = define({
           connection,
           value: {
             baseURL: url,
-            token,
+            token: status.token,
             models: discovery.models,
             tiers: discovery.tiers,
             connection,
@@ -314,12 +311,9 @@ export const GithubCopilotPlugin = define({
         ...oauth(ctx.app),
         describe: (id, value, active) => describeAccount(id, value, active, checked, clock.currentTimeMillisUnsafe()),
         verify: Effect.fn("GithubCopilotPlugin.verify")(function* (id, value) {
-          const status = yield* checkAccount(
-            { type: "credential", id, label: "", method: "oauth" },
-            value,
-            { interval: SharedCache.interval },
-            true,
-          )
+          const status = yield* checkAccount({ type: "credential", id, label: "", method: "oauth" }, value, {
+            interval: SharedCache.interval,
+          })
           const problem = status && accountProblem(status.result.state)
           if (problem) return yield* Effect.fail(new Error(problem))
         }),
@@ -476,6 +470,11 @@ export const GithubCopilotPlugin = define({
         Effect.gen(function* () {
           // Titles use Copilot's utility model, so they never route.
           if (evt.model.id !== CopilotModels.auto || evt.kind === "title") return
+          const active = yield* activeCredential(ctx, "github-copilot")
+          if (active.connection && active.credential) {
+            const status = yield* checkAccount(active.connection, active.credential, { interval: SharedCache.interval })
+            if (status && accountProblem(status.result.state)) return
+          }
           const tier = evt.model.variant === "default" ? undefined : evt.model.variant
           // An unknown tier list leaves the tier to Copilot's router, which routes tiers it doesn't know untiered.
           if (tier && discovered.current.tiers && !discovered.current.tiers.includes(tier))

@@ -154,9 +154,14 @@ const layer = Layer.effect(
         session.model?.variant === "persistent"
           ? { ...session, model: Model.Ref.make({ id: session.model.id, providerID: session.model.providerID }) }
           : session
+      let authFailed = false
       const primary = yield* resolveModel(titleSession, { kind: "title", agent: agent.id }).pipe(
-        Effect.orElseSucceed(() => undefined),
+        Effect.catch((error) => {
+          if (error._tag === "Integration.Authorization") authFailed = true
+          return Effect.undefined
+        }),
       )
+      if (authFailed) return
       const candidate = yield* Effect.gen(function* () {
         if (agent.model) {
           const info = yield* model.get(agent.model.providerID, agent.model.id)

@@ -15,6 +15,18 @@ describe("acp errors", () => {
     expect(serialized).not.toContain("oauth refresh token")
     expect(serialized).not.toContain("stack")
   })
+
+  test("preserves actionable provider auth reasons on AuthRequiredError", () => {
+    const specific = ACPError.toRequestError(
+      new ACPError.AuthRequiredError({ reason: "GitHub rejected this Copilot login. Sign in again." }),
+    )
+    expect(specific.code).toBe(-32000)
+    expect(specific.message).toContain("GitHub rejected this Copilot login. Sign in again.")
+
+    const fallback = ACPError.toRequestError(new ACPError.AuthRequiredError({}))
+    expect(fallback.code).toBe(-32000)
+    expect(fallback.message).toContain("provider authentication required")
+  })
 })
 
 describe("acp error boundary over the wire", () => {

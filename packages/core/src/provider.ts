@@ -182,8 +182,8 @@ export interface Snapshot {
   readonly records: ReadonlyMap<ID, Definition>
   readonly available: readonly Definition[]
   readonly providers: readonly Info[]
-  /** Providers whose active connection currently reports a confirmed authentication problem (`needs_auth`). */
-  readonly needsAuth: ReadonlySet<ID>
+  /** Providers whose active connection reports `needs_auth` or an in-flight Copilot account check. */
+  readonly authUnavailable: ReadonlySet<ID>
 }
 
 export interface Interface extends State.Transformable<Editor> {
@@ -348,11 +348,11 @@ const layer = Layer.effect(
               : undefined
           return name ? { ...record.provider, name } : record.provider
         })
-        const needsAuth = new Set<ID>(
+        const authUnavailable = new Set<ID>(
           available
             .filter((record) => {
-              const integration = byID.get(record.provider.integrationID ?? Integration.ID.make(record.provider.id))
-              const connection = integration?.connections[0]
+              const connection = byID.get(record.provider.integrationID ?? Integration.ID.make(record.provider.id))
+                ?.connections[0]
               return (
                 connection?.status?.status === "needs_auth" ||
                 (connection?.type === "credential" && connection.experimental?.copilot?.state === "checking")
@@ -364,15 +364,15 @@ const layer = Layer.effect(
         if (
           cached?.records === records &&
           cached.value.available.length === available.length &&
-          cached.value.needsAuth.size === needsAuth.size &&
-          Array.from(needsAuth).every((id) => cached?.value.needsAuth.has(id)) &&
+          cached.value.authUnavailable.size === authUnavailable.size &&
+          Array.from(authUnavailable).every((id) => cached?.value.authUnavailable.has(id)) &&
           cached.value.available.every(
             (record, index) =>
               record === available[index] && cached?.value.providers[index]?.name === providers[index]?.name,
           )
         )
           return cached.value
-        const value = freeze({ records, available, providers, needsAuth }, true)
+        const value = freeze({ records, available, providers, authUnavailable }, true)
         cached = { records, value }
         return value
       }
