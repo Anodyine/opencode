@@ -153,7 +153,8 @@ export function projectChild(ctx: TurnContext, child: Child) {
 
 export function failure(state: TurnState) {
   const error = state.stepError ?? state.executionError
-  if (error?.type === "provider.auth") return new ACPError.AuthRequiredError()
+  if (error?.type === "provider.auth")
+    return new ACPError.AuthRequiredError({ safeMessage: error.message.trim() || undefined })
   if (error && error.type !== "aborted" && error.type !== "provider.content-filter") {
     return new ACPError.ServiceFailureError({
       safeMessage: error.message || "OpenCode prompt failed",
