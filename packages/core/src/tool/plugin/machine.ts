@@ -85,19 +85,15 @@ export const Plugin = {
         }
         // Two paired workers transfer directly; a workspace sandbox is not a machine on this home, so a transfer with
         // one streams through the server instead.
-        if (
-          source.machine !== undefined &&
-          target.machine !== undefined &&
-          !Workspace.isID(source.machine) &&
-          !Workspace.isID(target.machine)
-        ) {
-          yield* machines.copy(
-            { machine: source.machine, path: source.absolute },
-            { machine: target.machine, path: target.absolute },
-          )
-        } else {
-          yield* relayCopy(source, target)
-        }
+        yield* source.machine !== undefined &&
+        target.machine !== undefined &&
+        !Workspace.isID(source.machine) &&
+        !Workspace.isID(target.machine)
+          ? machines.copy(
+              { machine: source.machine, path: source.absolute },
+              { machine: target.machine, path: target.absolute },
+            )
+          : relayCopy(source, target)
         if (move) yield* source.environment.files.remove(FileAccess.entry(source))
         return result
       }).pipe(

@@ -68,16 +68,15 @@ export function externalDirectoryRequest(targets: readonly Target[]) {
   }
 }
 
+export interface BackgroundAuthorization {
+  readonly access: Interface
+  readonly permission: Permission.Interface
+  readonly context: Invocation
+  readonly authorizedExternal: ReadonlySet<string>
+}
+
 /** A background job can learn its final filename after approval. Only reuse approval for the same directories. */
-export const recheckExternal = Effect.fnUntraced(function* (
-  target: Target,
-  auth: {
-    readonly access: Interface
-    readonly permission: Permission.Interface
-    readonly context: Invocation
-    readonly authorizedExternal: ReadonlySet<string>
-  },
-) {
+export const recheckExternal = Effect.fnUntraced(function* (target: Target, auth: BackgroundAuthorization) {
   const request = externalDirectoryRequest([target])
   if (!request) return
   if (request.resources.some((resource) => !auth.authorizedExternal.has(resource)))

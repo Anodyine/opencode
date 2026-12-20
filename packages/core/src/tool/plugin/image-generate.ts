@@ -380,9 +380,9 @@ export const Plugin = {
                   // call finishes, and ask before replacing a different existing file.
                   const saved = target
                     ? yield* Effect.gen(function* () {
-                        const changed = file !== target.absolute
-                        const actual =
-                          changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
+                        // A parent or the output itself may have become a link while the job ran.
+                        const actual = yield* access.resolve({ path: file, base, kind: "file" })
+                        const changed = file !== target.absolute || actual.absolute !== target.absolute
                         yield* FileAccess.recheckExternal(actual, { access, permission, context, authorizedExternal })
                         const replaces =
                           changed &&
@@ -392,7 +392,10 @@ export const Plugin = {
                           ))
                         const request = {
                           action: "edit",
-                          resources: FileAccess.resources(actual),
+                          resources:
+                            file === target.absolute
+                              ? [...new Set([target, actual].flatMap(FileAccess.resources))]
+                              : FileAccess.resources(actual),
                           ...Permission.invocation(context),
                         }
                         yield* replaces

@@ -479,6 +479,24 @@ describe("generate_image", () => {
     }),
   )
 
+  it.live("resolves the same output name again if a link appears while generation is pending", () =>
+    Effect.gen(function* () {
+      yield* imageModel("test", "painter")
+      const { run, notice, directory } = yield* setup()
+      const outside = (yield* tmpdirScoped()).path
+      const release = yield* Deferred.make<void>()
+      fixture.gate = Deferred.await(release)
+      const result = yield* run({ prompt: "x", path: "pending/out.png" })
+      yield* Effect.promise(() =>
+        fs.symlink(outside, path.join(directory, "pending"), process.platform === "win32" ? "junction" : "dir"),
+      )
+      fixture.deny = "external_directory"
+      yield* Deferred.succeed(release, undefined)
+      expect(yield* notice(result)).toContain("Permission denied: external_directory")
+      expect(yield* Effect.promise(() => fs.readdir(outside))).toEqual([])
+    }),
+  )
+
   it.live("starts no job when a permission is denied", () =>
     Effect.gen(function* () {
       yield* imageModel("test", "painter")

@@ -92,12 +92,8 @@ export function notice(input: { id: string; state: string; body: string }) {
   return BackgroundResult.render(`kind="video" id="${input.id}" state="${input.state}"`, input.body)
 }
 
-export interface TrackAuthorization {
-  readonly access: FileAccess.Interface
-  readonly permission: Permission.Interface
-  readonly context: FileAccess.Invocation
+export interface TrackAuthorization extends FileAccess.BackgroundAuthorization {
   readonly base: Environment.Place
-  readonly authorizedExternal: ReadonlySet<string>
 }
 
 /**

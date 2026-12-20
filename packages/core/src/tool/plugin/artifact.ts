@@ -127,9 +127,11 @@ export const Plugin = {
           ...Permission.invocation(context),
         })
       const absolute = (relative: string) => rules.join(root, ...relative.split("/"))
-      const manifest = yield* files
-        .stat(absolute(Artifact.manifestFile))
-        .pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+      const stat = (relative: string) =>
+        files
+          .stat(relative ? absolute(relative) : root)
+          .pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+      const manifest = yield* stat(Artifact.manifestFile)
       if (manifest !== undefined && manifest.type !== "file")
         return yield* refuse(`Can't publish ${Artifact.manifestFile}: symlinks and special files aren't published`)
       const raw =
@@ -152,9 +154,7 @@ export const Plugin = {
           const parts = relative.split("/")
           for (let i = 1; i < parts.length; i++) {
             const parent = parts.slice(0, i).join("/")
-            const info = yield* files
-              .stat(absolute(parent))
-              .pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+            const info = yield* stat(parent)
             if (!info) break
             if (info.type === "symlink")
               return yield* refuse(`Can't publish ${parent}: symlinks and special files aren't published`)
@@ -164,9 +164,7 @@ export const Plugin = {
       const found: { readonly relative: string; readonly size: number }[] = []
       for (const relative of pending) {
         // A declared path that doesn't exist is named by the artifact's own checks.
-        const info = yield* files
-          .stat(relative ? absolute(relative) : root)
-          .pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+        const info = yield* stat(relative)
         if (info === undefined) continue
         if (info.type === "directory") {
           for (const entry of yield* files.list(relative ? absolute(relative) : root))
