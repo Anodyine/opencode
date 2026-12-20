@@ -113,6 +113,7 @@ describe("FileAccess.authorizeRead", () => {
   it.live("denies an external link before checking read access, including through another link", () => {
     const requests: Permission.AssertInput[] = []
     return Effect.gen(function* () {
+      // File symlinks on Windows require developer mode or an elevated account.
       if (process.platform === "win32") return
       const access = yield* FileAccess.Service
       const location = yield* Location.Service

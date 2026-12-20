@@ -808,6 +808,20 @@ describe("experimental.artifacts service and tools", () => {
           "app/dist/index.html",
         ])
 
+        // A manifest can name a nested directory without walking through each parent.
+        yield* Effect.promise(async () => {
+          await fs.symlink(elsewhere, path.join(dir, "app/linked"))
+          await fs.writeFile(path.join(dir, "app/artifact.json"), JSON.stringify({ assets: "linked/site" }))
+        })
+        expect(
+          yield* failCodeMode(registry, session.id, "artifact_create", {
+            title: "Nested",
+            directory: "app",
+            provider: "cloud",
+          }),
+        ).toContain("symlinks and special files aren't published")
+        expect(inputs).toHaveLength(3)
+
         // A folder whose real path is elsewhere needs approval there too.
         yield* callCodeMode(registry, session.id, "artifact_create", {
           title: "Linked",

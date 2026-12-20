@@ -121,9 +121,10 @@ describe("FileAccess.resolve", () => {
   it.live("requires external approval for a prospective file below a symlink", () =>
     withTempDir(({ path: directory }) =>
       Effect.gen(function* () {
-        if (process.platform === "win32") return
         const outside = yield* tmpdirScoped()
-        yield* Effect.promise(() => fs.symlink(outside.path, path.join(directory, "escape")))
+        yield* Effect.promise(() =>
+          fs.symlink(outside.path, path.join(directory, "escape"), process.platform === "win32" ? "junction" : "dir"),
+        )
         const access = yield* FileAccess.Service
         const target = yield* access.resolve({ path: path.join("escape", "new.txt") })
         expect(target).toMatchObject({
@@ -138,10 +139,15 @@ describe("FileAccess.resolve", () => {
   it.live("refuses a dangling symlink at the leaf or above a new file", () =>
     withTempDir(({ path: directory }) =>
       Effect.gen(function* () {
-        if (process.platform === "win32") return
         const outside = yield* tmpdirScoped()
         const access = yield* FileAccess.Service
-        yield* Effect.promise(() => fs.symlink(path.join(outside.path, "missing"), path.join(directory, "link")))
+        yield* Effect.promise(() =>
+          fs.symlink(
+            path.join(outside.path, "missing"),
+            path.join(directory, "link"),
+            process.platform === "win32" ? "junction" : "dir",
+          ),
+        )
         for (const file of ["link", "link/nested/new.txt"]) {
           expect(yield* access.resolve({ path: file, kind: "file" }).pipe(Effect.flip)).toBeInstanceOf(
             Environment.Failed,

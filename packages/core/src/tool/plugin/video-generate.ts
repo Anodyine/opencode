@@ -134,15 +134,7 @@ export const track = Effect.fnUntraced(function* (input: {
                 base: auth.base,
                 kind: "file",
               })
-              if (actual.externalDirectory) {
-                yield* auth.authorizedExternal.has(actual.externalDirectory.resource)
-                  ? auth.permission.assertNotDenied({
-                      action: "external_directory",
-                      resources: [actual.externalDirectory.resource],
-                      ...Permission.invocation(auth.context),
-                    })
-                  : auth.access.authorizeExternal([actual], auth.context)
-              }
+              yield* FileAccess.recheckExternal(actual, auth)
               const replaces =
                 index > 0 &&
                 (yield* input.files.stat(actual.absolute).pipe(

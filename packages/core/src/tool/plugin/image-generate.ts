@@ -325,8 +325,10 @@ export const Plugin = {
                 metadata: { ...input, model: ref },
                 ...Permission.invocation(context),
               })
+              const targets = target && stemProbe ? [target, stemProbe] : []
+              const authorizedExternal = new Set(FileAccess.externalDirectoryRequest(targets)?.resources)
               if (target && stemProbe) {
-                yield* access.authorizeExternal([target, stemProbe], context)
+                yield* access.authorizeExternal(targets, context)
                 yield* permission.assert({
                   action: "edit",
                   resources: FileAccess.resources(target),
@@ -381,13 +383,7 @@ export const Plugin = {
                         const changed = file !== target.absolute
                         const actual =
                           changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
-                        if (actual.externalDirectory) {
-                          yield* permission.assertNotDenied({
-                            action: "external_directory",
-                            resources: [actual.externalDirectory.resource],
-                            ...Permission.invocation(context),
-                          })
-                        }
+                        yield* FileAccess.recheckExternal(actual, { access, permission, context, authorizedExternal })
                         const replaces =
                           changed &&
                           (yield* files.stat(actual.absolute).pipe(

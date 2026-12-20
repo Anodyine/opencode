@@ -146,6 +146,21 @@ export const Plugin = {
       const pending = declared
         ? [declared.assets, declared.server, ...declared.migrations].filter((item) => item !== undefined)
         : [""]
+      // Declared paths skip the directory walk. Check each skipped parent before listing or reading its children.
+      if (declared) {
+        for (const relative of pending) {
+          const parts = relative.split("/")
+          for (let i = 1; i < parts.length; i++) {
+            const parent = parts.slice(0, i).join("/")
+            const info = yield* files
+              .stat(absolute(parent))
+              .pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+            if (!info) break
+            if (info.type === "symlink")
+              return yield* refuse(`Can't publish ${parent}: symlinks and special files aren't published`)
+          }
+        }
+      }
       const found: { readonly relative: string; readonly size: number }[] = []
       for (const relative of pending) {
         // A declared path that doesn't exist is named by the artifact's own checks.

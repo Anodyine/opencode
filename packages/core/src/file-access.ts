@@ -68,6 +68,27 @@ export function externalDirectoryRequest(targets: readonly Target[]) {
   }
 }
 
+/** A background job can learn its final filename after approval. Only reuse approval for the same directories. */
+export const recheckExternal = Effect.fnUntraced(function* (
+  target: Target,
+  auth: {
+    readonly access: Interface
+    readonly permission: Permission.Interface
+    readonly context: Invocation
+    readonly authorizedExternal: ReadonlySet<string>
+  },
+) {
+  const request = externalDirectoryRequest([target])
+  if (!request) return
+  if (request.resources.some((resource) => !auth.authorizedExternal.has(resource)))
+    return yield* auth.access.authorizeExternal([target], auth.context)
+  yield* auth.permission.assertNotDenied({
+    action: request.action,
+    resources: request.resources,
+    ...Permission.invocation(auth.context),
+  })
+})
+
 /**
  * Identifies a target's file: the same path in two environments is two files. The id's length comes first so no
  * id and path can read as another pair's key, and the keys of one environment sort as its paths do.

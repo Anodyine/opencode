@@ -460,6 +460,25 @@ describe("generate_image", () => {
     }),
   )
 
+  it.live("requires approval when the returned format selects a link to another directory", () =>
+    Effect.gen(function* () {
+      // File symlinks on Windows require developer mode or an elevated account.
+      if (process.platform === "win32") return
+      yield* imageModel("test", "painter")
+      const { run, notice, directory } = yield* setup()
+      const outside = path.join((yield* tmpdirScoped()).path, "existing")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(outside, "unchanged")
+        await fs.symlink(outside, path.join(directory, "out.jpg"))
+      })
+      fixture.deny = "external_directory"
+      fixture.result = { images: [{ type: "image", data: JPEG, mime: "image/jpeg" }] }
+      const result = yield* run({ prompt: "x", path: "out.png" })
+      expect(yield* notice(result)).toContain("Permission denied: external_directory")
+      expect(yield* Effect.promise(() => fs.readFile(outside, "utf8"))).toBe("unchanged")
+    }),
+  )
+
   it.live("starts no job when a permission is denied", () =>
     Effect.gen(function* () {
       yield* imageModel("test", "painter")

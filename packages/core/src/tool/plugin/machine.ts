@@ -95,10 +95,10 @@ export const Plugin = {
             { machine: source.machine, path: source.absolute },
             { machine: target.machine, path: target.absolute },
           )
-          if (move) yield* source.environment.files.remove(FileAccess.entry(source))
-          return result
+        } else {
+          yield* relayCopy(source, target)
         }
-        yield* relayCopy(source, target, move)
+        if (move) yield* source.environment.files.remove(FileAccess.entry(source))
         return result
       }).pipe(
         Effect.mapError((error) =>
@@ -111,7 +111,7 @@ export const Plugin = {
     // Streams a file through this server in chunks, writing a sibling temporary file and moving it into place only once
     // every byte arrived, so a failure or interruption never corrupts an existing destination or leaves partial output.
     // Every target write/append/move is uninterruptible so an outstanding call finishes before onExit removes the temp file.
-    const relayCopy = (source: FileAccess.Target, target: FileAccess.Target, move: boolean) =>
+    const relayCopy = (source: FileAccess.Target, target: FileAccess.Target) =>
       Effect.gen(function* () {
         const sourceKind = yield* Environment.typeFollowing(source.environment.files, source.absolute)
         if (sourceKind !== "file")
@@ -144,7 +144,6 @@ export const Plugin = {
         if (target.environment.files.writeStream) {
           const write = policy.gateWrite(target.environment.files.writeStream(target.absolute, chunks))
           yield* sourceStream ? policy.gateRead(write) : write
-          if (move) yield* source.environment.files.remove(FileAccess.entry(source))
           return
         }
         const temporary = target.environment.path.join(directory, `.opencode-copy-${randomUUID()}.tmp`)
@@ -184,7 +183,6 @@ export const Plugin = {
               : Effect.void,
           ),
         )
-        if (move) yield* source.environment.files.remove(FileAccess.entry(source))
       })
 
     // Registered even with no machines, so adding the first one mid-session leaves the tool catalog as it was.
