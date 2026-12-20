@@ -148,7 +148,7 @@ it.effect("requires a new sign-in after a rotating refresh times out", () =>
     })
     const connection = { type: "credential" as const, id: saved.id, label: saved.label, method: "oauth" as const }
     if (saved.value.type !== "oauth") throw new Error("expected OAuth")
-    const admission = yield* services.a.admission(integrationID, saved.id, saved.value)
+    const admission = yield* services.a.admission({ integrationID, id: saved.id, value: saved.value })
     if (!admission) throw new Error("missing rotating admission")
     const attempt = services.a.connection.resolve(connection).pipe(Effect.flip)
     const first = yield* attempt.pipe(Effect.forkScoped)
@@ -178,7 +178,7 @@ it.effect("requires a new sign-in after a rotating refresh times out", () =>
     yield* services.credentials.update(saved.id, { value: next })
     expect(yield* admission.check.pipe(Effect.flip)).toBeInstanceOf(Error)
     expect((yield* services.a.get(integrationID))?.connections[0]?.status).toBeUndefined()
-    const current = yield* services.a.admission(integrationID, saved.id, next)
+    const current = yield* services.a.admission({ integrationID, id: saved.id, value: next })
     if (!current) throw new Error("missing fresh admission")
     yield* current.check
   }),
@@ -224,7 +224,8 @@ it.live("a worker killed after rotation leaves the shared login requiring a new 
 
     // Age the orphan's heartbeat so the next process reclaims the lock without a real stale-lock delay.
     const dir = credentialPath + ".locks"
-    for (const lock of await readdir(dir)) await utimes(path.join(dir, lock, "heartbeat"), 0, 0)
+    for (const lock of await readdir(dir))
+      if (lock.endsWith(".lock")) await utimes(path.join(dir, lock, "heartbeat"), 0, 0)
     const next = worker()
     const [output, errors, code] = await Promise.all([
       new Response(next.stdout).text(),

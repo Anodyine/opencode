@@ -2,11 +2,11 @@ export * as Database from "./database.js"
 
 import { EffectDrizzleSqlite } from "./drizzle.js"
 import { sqliteLayer } from "#sqlite"
-import { Context, Effect, Layer, Schema, Semaphore } from "effect"
-import type { SqlClient } from "effect/sql"
+import { Context, Effect, Layer, Schedule, Schema, Semaphore } from "effect"
+import { SqlClient } from "effect/sql"
 import { Global } from "@opencode/util/global"
 import { closeSync, existsSync, openSync } from "node:fs"
-import { chmod, realpath, stat } from "node:fs/promises"
+import { chmod, mkdir, realpath, stat } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "path"
 import { DatabaseMigration } from "./migration.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -131,6 +131,25 @@ const openCredentials = Effect.fnUntraced(function* (path: string | undefined, d
   // Workers may have different state directories or reach this file through different symlinks.
   const canonical = yield* Effect.promise(() => realpath(filename))
   return { db, locks: canonical + ".locks" }
+})
+
+// A heartbeat can expire while an admitted worker is paused. A SQLite write lock survives a pause
+// and the OS releases it on exit. A separate empty file per login keeps network waits off the store.
+export const credentialGate = Effect.fnUntraced(function* (dir: string, key: string) {
+  yield* Effect.promise(() => mkdir(dir, { recursive: true, mode: 0o700 }))
+  const filename = join(dir, key + ".gate")
+  const client = yield* Layer.build(sqliteLayer({ filename, disableWAL: true, busyTimeout: 0 }))
+  const sql = Context.get(client, SqlClient.SqlClient)
+  // Closing the scoped connection rolls back the empty transaction. Never block the JS thread
+  // waiting for a second connection in this process to release its lock.
+  yield* sql.unsafe("BEGIN IMMEDIATE").pipe(
+    Effect.retry({
+      while: (error) => error.reason._tag === "LockTimeoutError",
+      schedule: Schedule.spaced("20 millis"),
+      times: 1500,
+    }),
+    Effect.mapError(() => new Error("Could not coordinate access to this login. Try again.")),
+  )
 })
 
 // SQLite creates new sidecars with the database's mode, but does not tighten existing sidecars.

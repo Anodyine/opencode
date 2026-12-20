@@ -29,7 +29,7 @@ import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Project } from "@opencode/schema/project"
 import type { Content } from "@opencode/schema/tool"
-import { Cause, Context, Effect, Layer, Option, Result, Stream } from "effect"
+import { Cause, Context, Effect, Fiber, Layer, Option, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
@@ -583,9 +583,13 @@ export const layer = Layer.effect(
         admission &&
         ((req, send) => {
           const dispatch: typeof send = (request) =>
-            admission.check.pipe(
+            // Hand the request to the transport under admission. Waiting for headers under the
+            // same lock would prevent renewal while an already-sent response is in flight.
+            admission.enter.pipe(
               Effect.mapError(authenticationError),
-              Effect.andThen(() => send(request)),
+              Effect.andThen(() => Effect.forkChild(send(request), { startImmediately: true })),
+              Effect.scoped,
+              Effect.flatMap(Fiber.join),
             )
           return http ? http(req, dispatch) : dispatch(req)
         })

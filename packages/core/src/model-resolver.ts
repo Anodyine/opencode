@@ -657,7 +657,7 @@ export const layer = Layer.effect(
         credentialID,
         admission:
           credentialID && credential?.type === "oauth"
-            ? yield* integrations.admission(integrationID, credentialID, credential)
+            ? yield* integrations.admission({ integrationID, id: credentialID, value: credential })
             : undefined,
         capabilities: selected.capabilities,
         cost: selected.cost,

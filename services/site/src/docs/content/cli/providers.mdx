@@ -143,17 +143,26 @@ interactive terminal, pass both the integration and the account's label or crede
 opencode auth logout anthropic work
 ```
 
-For a single-use OAuth refresh, `opencode auth list --standalone --format json` reports
-`experimental.renewal` as `pending` and `status.status` as `needs_auth` until OpenCode saves a replacement.
-Pause work for that account. Check again after a running exchange finishes. If renewal was interrupted,
-sign in again. Restarting cannot recover a grant the provider may have consumed.
-
-OpenCode checks the login again before sending HTTP model requests and dispatching MCP calls. An MCP
-call already admitted can finish before renewal begins. A response from an old grant cannot start a new
-MCP call after the grant changes. Start a fresh turn after signing in. If a call was interrupted, check
-its result with the server before repeating it. Cancellation cannot undo a committed change.
-
 In the TUI, `/connect` provides the same add, activate, rename, and delete operations for saved accounts.
+
+### Interrupted OAuth renewal
+
+Run `opencode auth list --standalone --format json` to check a login that uses single-use refresh tokens.
+While OpenCode waits for a replacement, the account entry includes these fields.
+
+```json
+{
+  "experimental": { "renewal": "pending" },
+  "status": { "status": "needs_auth", "message": "OAuth renewal is incomplete. Wait for it to finish. If interrupted, sign in again." }
+}
+```
+
+- Pause work for that account and check again after the exchange finishes. If renewal was interrupted,
+  sign in again. Restarting cannot recover a grant the provider may have consumed.
+- Start a fresh turn after signing in. OpenCode checks the login before HTTP model requests and MCP calls.
+  A response from an old grant cannot start another MCP call after the grant changes.
+- An admitted MCP call can finish before renewal begins. If a call was interrupted, check its result
+  with the server before repeating it. Cancellation cannot undo a committed change.
 
 ## Storage
 

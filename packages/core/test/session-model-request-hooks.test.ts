@@ -14,7 +14,7 @@ import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { Context, DateTime, Effect } from "effect"
+import { Context, DateTime, Deferred, Effect } from "effect"
 import PROMPT_ANTHROPIC from "../src/plugin/system-prompt/anthropic.txt"
 import PROMPT_GPT from "../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../src/plugin/system-prompt/gpt-6.2.txt"
@@ -125,6 +125,37 @@ describe("SessionModelRequest HTTP hooks", () => {
           { hook: "request", kind, agent: Agent.ID.make("build") },
           { hook: "response", kind, agent: Agent.ID.make("build") },
         ]),
+      )
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("holds admission through HTTP dispatch but releases it before the response arrives", () =>
+    Effect.gen(function* () {
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const released = yield* Deferred.make<void>()
+      let held = false
+      const enter = Effect.acquireRelease(
+        Effect.sync(() => {
+          held = true
+        }),
+        () => Deferred.succeed(released, undefined).pipe(Effect.asVoid),
+      )
+      const prepared = yield* requests.generate({
+        session,
+        agent: Agent.ID.make("build"),
+        model: { ...model, admission: { check: Effect.void, enter } },
+        system: [],
+        messages: [],
+      })
+      const http = prepared.options.http
+      if (!http) throw new Error("missing admission check")
+      yield* http(HttpClientRequest.post("https://example.test/model"), (request) =>
+        Effect.gen(function* () {
+          expect(held).toBe(true)
+          expect(yield* Deferred.isDone(released)).toBe(false)
+          yield* Deferred.await(released)
+          return HttpClientResponse.fromWeb(request, new Response("{}"))
+        }),
       )
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )

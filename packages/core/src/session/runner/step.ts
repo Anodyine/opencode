@@ -316,8 +316,22 @@ export const make = Effect.gen(function* () {
         const contentFilterFailure = contentFiltered
           ? new AIError({ reason: new AIError.ContentFilter({ message: contentFiltered.message }) })
           : undefined
+        // A permission prompt can outlast the provider stream. Never turn a stale tool refusal
+        // into an automatic continuation on a replacement login.
+        const revoked =
+          admission && fibers.length && Exit.isSuccess(stream) && !tools.interrupted
+            ? yield* admission.check.pipe(
+                Effect.match({
+                  onFailure: SessionModelRequest.authenticationError,
+                  onSuccess: () => undefined,
+                }),
+              )
+            : undefined
         const llmFailure =
-          (streamFailure instanceof AIError ? streamFailure : undefined) ?? unknownFinish ?? contentFilterFailure
+          revoked ??
+          (streamFailure instanceof AIError ? streamFailure : undefined) ??
+          unknownFinish ??
+          contentFilterFailure
         const llmError =
           contentFiltered ??
           (llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined) ??

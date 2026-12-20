@@ -51,7 +51,7 @@ export class RefreshInterrupted extends Error {
 /** Bound to one rotating grant. Never persist this capability in session history. */
 export interface Admission {
   readonly check: Effect.Effect<void, Error>
-  /** Hold the renewal lock for the lifetime of one admitted MCP operation. */
+  /** Hold through HTTP dispatch or the lifetime of an admitted MCP operation. */
   readonly enter: Effect.Effect<void, Error, Scope.Scope>
 }
 
@@ -59,8 +59,14 @@ export const CurrentAdmission = Context.Reference<Admission | undefined>("@openc
   defaultValue: () => undefined,
 })
 
+export interface AdmissionInput {
+  readonly integrationID: Integration.ID
+  readonly id: ID
+  readonly value: OAuth
+}
+
 export interface Interface {
-  readonly admission: (integrationID: Integration.ID, id: ID, value: OAuth) => Effect.Effect<Admission>
+  readonly admission: (input: AdmissionInput) => Effect.Effect<Admission>
   /** Returns every stored credential. */
   readonly all: () => Effect.Effect<Info[]>
   /** Returns stored credentials belonging to one integration. */
@@ -142,12 +148,13 @@ const layer = Layer.effect(
         .all()
         .pipe(Effect.orDie, Effect.map(storedRows))
     type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+    const activeOrder = [desc(CredentialTable.active), desc(CredentialTable.time_created), desc(CredentialTable.id)]
     const currentActive = (tx: Transaction, integrationID: Integration.ID) =>
       tx
         .select({ id: CredentialTable.id, active: CredentialTable.active })
         .from(CredentialTable)
         .where(eq(CredentialTable.integration_id, integrationID))
-        .orderBy(desc(CredentialTable.active), desc(CredentialTable.time_created), desc(CredentialTable.id))
+        .orderBy(...activeOrder)
         .get()
     const deactivateAll = (tx: Transaction, integrationID: Integration.ID) =>
       tx.update(CredentialTable).set({ active: false }).where(eq(CredentialTable.integration_id, integrationID)).run()
@@ -167,6 +174,10 @@ const layer = Layer.effect(
         )
 
     const lockKey = (id: ID) => `credential-refresh:${id}`
+    const gate = (id: ID) =>
+      database.credentials
+        ? Database.credentialGate(database.credentials.locks, Hash.sha256(id))
+        : flock.acquire(lockKey(id))
     const lock = (id: ID, operation: Effect.Effect<OAuth | undefined, unknown>) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -217,35 +228,31 @@ const layer = Layer.effect(
     })
 
     const service: Interface = Service.of({
-      admission: (integrationID, id, value) =>
-        Effect.sync(() => {
-          // The ID alone survives a successful rotation. An old response must never inherit the replacement grant.
-          const generation = Hash.sha256(value.refresh)
-          const check = Effect.gen(function* () {
-            const row = yield* db
-              .select()
-              .from(CredentialTable)
-              .where(eq(CredentialTable.integration_id, integrationID))
-              .orderBy(desc(CredentialTable.active), desc(CredentialTable.time_created), desc(CredentialTable.id))
-              .get()
-              .pipe(Effect.orDie)
-            const active = row && stored(row)
-            if (active?.refreshPending) return yield* Effect.fail(new RefreshInterrupted())
-            if (
-              active?.id !== id ||
-              active.value.type !== "oauth" ||
-              !active.value.refresh ||
-              Hash.sha256(active.value.refresh) !== generation
-            )
-              return yield* Effect.fail(new Error("The login changed during this turn. Start a new turn."))
-          })
-          // A stale caller can refuse immediately. Check again after acquisition in case a renewal won the race.
-          const enter = check.pipe(
-            Effect.andThen(flock.acquire(lockKey(id), database.credentials?.locks)),
-            Effect.andThen(check),
+      admission: Effect.fnUntraced(function* ({ integrationID, id, value }: AdmissionInput) {
+        // The ID alone survives a successful rotation. An old response must never inherit the replacement grant.
+        const generation = Hash.sha256(value.refresh)
+        const check = Effect.gen(function* () {
+          const row = yield* db
+            .select()
+            .from(CredentialTable)
+            .where(eq(CredentialTable.integration_id, integrationID))
+            .orderBy(...activeOrder)
+            .get()
+            .pipe(Effect.orDie)
+          const active = row && stored(row)
+          if (active?.refreshPending) return yield* Effect.fail(new RefreshInterrupted())
+          if (
+            active?.id !== id ||
+            active.value.type !== "oauth" ||
+            !active.value.refresh ||
+            Hash.sha256(active.value.refresh) !== generation
           )
-          return { check, enter }
-        }),
+            return yield* Effect.fail(new Error("The login changed during this turn. Start a new turn."))
+        })
+        // A stale caller can refuse immediately. Check again after acquisition in case a renewal won the race.
+        const enter = check.pipe(Effect.andThen(gate(id)), Effect.andThen(check))
+        return { check, enter }
+      }),
       refresh: Effect.fn("Credential.refresh")((id, input) =>
         lock(
           id,
@@ -260,13 +267,21 @@ const layer = Layer.effect(
             // and force other resolvers through the refresh lock (an expiry of zero means no expiry).
             // A lost reply, timeout or process exit leaves a marker that no later caller can spend.
             const claim = input.rotating
-              ? yield* replace(id, current.raw, {
-                  ...current.value,
-                  access: "",
-                  refresh: "",
-                  expires: 1,
-                  refreshPending: crypto.randomUUID(),
-                })
+              ? yield* Effect.scoped(
+                  // The ordinary store already holds its local refresh lock. Shared workers also
+                  // drain operations before committing the marker, then the marker excludes new ones.
+                  (database.credentials ? gate(id) : Effect.void).pipe(
+                    Effect.andThen(
+                      replace(id, current.raw, {
+                        ...current.value,
+                        access: "",
+                        refresh: "",
+                        expires: 1,
+                        refreshPending: crypto.randomUUID(),
+                      }),
+                    ),
+                  ),
+                )
               : current
             if (!claim) return yield* changed(id)
             const value = yield* input.refresh(current.value).pipe(Effect.timeout("30 seconds"))

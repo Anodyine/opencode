@@ -200,11 +200,7 @@ export type Editor = {
 
 export interface Interface extends State.Transformable<Editor> {
   /** Bind model work to the rotating grant used to construct it. */
-  readonly admission: (
-    integrationID: ID,
-    id: Credential.ID,
-    value: Credential.OAuth,
-  ) => Effect.Effect<Credential.Admission | undefined>
+  readonly admission: (input: Credential.AdmissionInput) => Effect.Effect<Credential.Admission | undefined>
   /** Revision of integration definitions; credential values remain owned by Credential. */
   readonly revision: () => number
   /** Registers a scoped transform over the integration registry. */
@@ -822,11 +818,10 @@ const layer = Layer.effect(
       transform: state.transform,
       reload: state.reload,
       revision: state.revision,
-      admission: (integrationID, id, value) => {
-        if (implementationFor(integrationID, value.methodID)?.rotatingRefresh)
-          return credentials.admission(integrationID, id, value)
-        return Effect.undefined
-      },
+      admission: Effect.fnUntraced(function* (input: Credential.AdmissionInput) {
+        if (implementationFor(input.integrationID, input.value.methodID)?.rotatingRefresh)
+          return yield* credentials.admission(input)
+      }),
       get: Effect.fn("Integration.get")(function* (id) {
         const entry = state.get().integrations.get(id)
         if (!entry) return undefined

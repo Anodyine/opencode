@@ -41,13 +41,14 @@ const it = testEffect(
 
 for (const fixture of [
   { finish: "stop", lastStep: false },
-  { finish: "stop", lastStep: false, suspended: true },
+  { finish: "stop", lastStep: false, suspended: "response" },
+  { finish: "stop", lastStep: false, suspended: "settlement" },
   { finish: "content-filter", lastStep: false },
   { finish: "stop", lastStep: true },
 ] as const) {
-  const suspended = "suspended" in fixture
+  const suspended = "suspended" in fixture ? fixture.suspended : undefined
   const name = suspended
-    ? "rejects a tool response after its login was suspended"
+    ? `stops continuation when the login changes at ${suspended}`
     : `settles ${fixture.finish} on ${fixture.lastStep ? "last" : "regular"} step`
   it.effect(name, () =>
     Effect.gen(function* () {
@@ -60,6 +61,7 @@ for (const fixture of [
       const files = [RelativePath.make("changed.ts")]
       let captures = 0
       let executions = 0
+      let checks = 0
       const steps = yield* SessionStep.make.pipe(
         Effect.provide(
           Layer.mock(Snapshot.Service)({
@@ -123,7 +125,9 @@ for (const fixture of [
             ? {
                 ...model,
                 admission: {
-                  check: Effect.fail(new Error("renewal suspended")),
+                  check: Effect.suspend(() =>
+                    suspended === "response" || ++checks > 2 ? Effect.fail(new Error("renewal suspended")) : Effect.void,
+                  ),
                   enter: Effect.die("must not dispatch"),
                 },
               }
@@ -149,7 +153,7 @@ for (const fixture of [
       if (suspended) {
         expect(Exit.isFailure(result)).toBe(true)
         expect(String(result)).toContain("renewal suspended")
-        expect(executions).toBe(0)
+        expect(executions).toBe(suspended === "response" ? 0 : 1)
         return
       }
       expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")

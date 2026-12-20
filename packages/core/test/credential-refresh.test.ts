@@ -4,7 +4,7 @@ import { readdir } from "node:fs/promises"
 import { Database } from "@opencode/core/database/database"
 import { Global } from "@opencode/util/global"
 import { tmpdirScoped } from "./fixture/tmpdir"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Context, Deferred, Effect, Fiber, Layer } from "effect"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/schema/integration"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -121,10 +121,19 @@ describe("Credential.refresh", () => {
 
   it.live("drains an admitted operation before spending its grant and refuses stale calls after renewal", () =>
     Effect.gen(function* () {
-      const credentials = yield* Credential.Service
-      const id = yield* create
+      const tmp = yield* tmpdirScoped()
+      const credentialPath = path.join(tmp.path, "credentials.db")
+      const worker = () =>
+        Layer.fresh(
+          LayerNode.compile(Credential.node, {
+            replacements: [Database.node.replace(Database.configured({ credentialPath }))],
+          }),
+        )
+      const credentials = Context.get(yield* Layer.build(worker()), Credential.Service)
+      const sibling = Context.get(yield* Layer.build(worker()), Credential.Service)
+      const id = yield* create.pipe(Effect.provideService(Credential.Service, credentials))
       const original = oauth("old-access", "old-refresh", 1)
-      const grant = yield* credentials.admission(Integration.ID.make("test"), id, original)
+      const grant = yield* credentials.admission({ integrationID: Integration.ID.make("test"), id, value: original })
       const entered = yield* Deferred.make<void>()
       const finish = yield* Deferred.make<void>()
       const events: string[] = []
@@ -137,10 +146,14 @@ describe("Credential.refresh", () => {
       }).pipe(Effect.scoped, Effect.forkScoped)
       yield* Deferred.await(entered)
       const next = oauth("new-access", "replacement", Number.MAX_SAFE_INTEGER)
-      const renewal = yield* credentials
+      const competing = yield* Deferred.make<void>()
+      const renewal = yield* sibling
         .refresh(id, {
           rotating: true,
-          stale: always,
+          stale: () => {
+            Deferred.doneUnsafe(competing, Effect.void)
+            return true
+          },
           refresh: () =>
             Effect.sync(() => {
               events.push("exchange")
@@ -148,12 +161,14 @@ describe("Credential.refresh", () => {
             }),
         })
         .pipe(Effect.forkScoped({ startImmediately: true }))
+      yield* Deferred.await(competing)
+      yield* grant.check
       yield* Deferred.succeed(finish, undefined)
       yield* Fiber.join(operation)
       yield* Fiber.join(renewal)
       expect(events).toEqual(["admitted", "settled", "exchange"])
       expect(yield* grant.enter.pipe(Effect.scoped, Effect.flip)).toBeInstanceOf(Error)
-      const fresh = yield* credentials.admission(Integration.ID.make("test"), id, next)
+      const fresh = yield* credentials.admission({ integrationID: Integration.ID.make("test"), id, value: next })
       yield* fresh.enter.pipe(Effect.scoped)
     }),
   )
