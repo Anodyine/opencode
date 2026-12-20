@@ -2,7 +2,6 @@ export * as SessionModelRequest from "./model-request.js"
 
 import {
   ai,
-  AIError,
   AssistantMessage,
   GenerationOptions,
   type GenerationOptionsFields,
@@ -29,13 +28,14 @@ import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Project } from "@opencode/schema/project"
 import type { Content } from "@opencode/schema/tool"
-import { Cause, Context, Effect, Fiber, Layer, Option, Result, Stream } from "effect"
+import { Cause, Context, Effect, Layer, Option, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
 import { Flag } from "../flag.js"
 import { Instructions } from "../instructions/index.js"
 import { Mime } from "../mime.js"
+import { ModelResolver } from "../model-resolver.js"
 import { Pdf } from "../pdf.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
@@ -73,8 +73,7 @@ const WINDOW_HEADROOM = 0.01
 const OUTPUT_TOKEN_MIN = 1_024
 
 /** A rejected admission is a terminal authentication failure, including in HTTP middleware. */
-export const authenticationError = (error: Error) =>
-  new AIError({ reason: new AIError.Authentication({ message: error.message }) })
+export const authenticationError = ModelResolver.authenticationError
 
 export type InteractionError = Permission.DeclinedError | Permission.CancelledError | QuestionTool.CancelledError
 /** Tool failures and interactions that stop the step or require a new Location. */
@@ -576,23 +575,8 @@ export const layer = Layer.effect(
       })
 
       const prepared = yield* provider(scope, session.projectID, base)
-      const admission = model.admission
-      const http = prepared.options.http
       // Model selection can precede a renewal in another worker. Recheck on each HTTP attempt, after hooks.
-      const guarded: StreamOptions["http"] =
-        admission &&
-        ((req, send) => {
-          const dispatch: typeof send = (request) =>
-            // Hand the request to the transport under admission. Waiting for headers under the
-            // same lock would prevent renewal while an already-sent response is in flight.
-            admission.enter.pipe(
-              Effect.mapError(authenticationError),
-              Effect.andThen(() => Effect.forkChild(send(request), { startImmediately: true })),
-              Effect.scoped,
-              Effect.flatMap(Fiber.join),
-            )
-          return http ? http(req, dispatch) : dispatch(req)
-        })
+      const guarded = ModelResolver.guardHttp(model.admission, prepared.options.http)
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.
       const interceptor: SessionModelTransport.Interceptor | undefined =

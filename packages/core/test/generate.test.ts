@@ -19,7 +19,7 @@ import { Money } from "@opencode/schema/money"
 import { Npm } from "@opencode/util/npm"
 import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
-import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { noIdentities } from "./fixture/identity"
 import { languageModel } from "../../ai/test/lib/model"
@@ -98,6 +98,42 @@ it.effect("loads dynamic AI SDK models", () =>
     })
 
     expect(result).toBe("OK")
+  }),
+)
+
+retryIt.effect("blocks stateless text HTTP dispatch when rotating login admission is suspended", () =>
+  Effect.gen(function* () {
+    const check = Effect.fail(new Error("renewal suspended"))
+    const model: ModelResolver.Resolved = {
+      model: runtime,
+      ref: reference,
+      admission: { check, enter: check },
+      capabilities: selected.capabilities,
+      cost: selected.cost,
+      limit: selected.limit,
+    }
+    const base = yield* AI.Service
+    const llm = AI.Service.of({
+      ...base,
+      generate: (_request, options) =>
+        options?.http
+          ? options
+              .http(HttpClientRequest.post("https://api.openai.com/v1/responses"), () =>
+                Effect.die("sent after suspension"),
+              )
+              .pipe(
+                Effect.mapError((error) =>
+                  error instanceof AIError
+                    ? error
+                    : new AIError({ reason: new AIError.Provider({ message: error.message, problem: "unknown" }) }),
+                ),
+                Effect.andThen(Effect.die("expected admission failure")),
+              )
+          : Effect.die("missing admission http guard"),
+    })
+    const error = yield* Generate.text(llm, model, { prompt: "Return OK" }).pipe(Effect.flip)
+    expect(error).toBeInstanceOf(AIError)
+    expect(error.message).toContain("renewal suspended")
   }),
 )
 
@@ -1217,8 +1253,9 @@ describe("image and decision generation", () => {
       expect(JSON.stringify(body.messages[0])).toContain("The spoken language is zh.")
       expect(JSON.stringify(body.messages[0])).toContain("<transcription-context>")
       expect(JSON.stringify(body.messages[0])).toContain("Product name: OpenCode")
-      const content = (body.messages[1] as { content: ReadonlyArray<{ readonly type: string } & Record<string, unknown>> })
-        ?.content
+      const content = (
+        body.messages[1] as { content: ReadonlyArray<{ readonly type: string } & Record<string, unknown>> }
+      )?.content
       expect(content).toHaveLength(1)
       expect(content?.map((part) => part.type)).toEqual(["input_audio"])
       expect(content?.[0]).toEqual({
@@ -1291,9 +1328,7 @@ describe("image and decision generation", () => {
       requests.length = 0
       const generate = yield* Generate.Service
       const audio = { data: Buffer.from(WAV).toString("base64"), mime: "audio/wav" }
-      const error = yield* generate
-        .transcription({ model: ref("lalm", "chat-audio-blocked"), audio })
-        .pipe(Effect.flip)
+      const error = yield* generate.transcription({ model: ref("lalm", "chat-audio-blocked"), audio }).pipe(Effect.flip)
       expect(error).toMatchObject({
         _tag: "Generate.ProviderRequestError",
         reason: "content_filter",
@@ -1392,39 +1427,41 @@ describe("queued image retry safety", () => {
     }),
   )
 
-  testEffect(Layer.empty).effect("retries a queued image initial submit that failed with 503 before being accepted", () =>
-    Effect.gen(function* () {
-      let submits = 0
-      const firstRequest = yield* Deferred.make<void>()
-      const layer = makeLayer(firstRequest, (request) => {
-        if (request.method === "POST" && request.url.endsWith("/v1beta/interactions")) {
-          submits++
-          if (submits === 1) return Response.json({ error: { message: "Overloaded" } }, { status: 503 })
-          return Response.json({ id: "int_ok", status: "in_progress" })
-        }
-        return Response.json({
-          id: "int_ok",
-          status: "completed",
-          steps: [
-            {
-              type: "model_output",
-              content: [{ type: "image", mime_type: "image/png", data: Buffer.from(PNG).toString("base64") }],
-            },
-          ],
+  testEffect(Layer.empty).effect(
+    "retries a queued image initial submit that failed with 503 before being accepted",
+    () =>
+      Effect.gen(function* () {
+        let submits = 0
+        const firstRequest = yield* Deferred.make<void>()
+        const layer = makeLayer(firstRequest, (request) => {
+          if (request.method === "POST" && request.url.endsWith("/v1beta/interactions")) {
+            submits++
+            if (submits === 1) return Response.json({ error: { message: "Overloaded" } }, { status: 503 })
+            return Response.json({ id: "int_ok", status: "in_progress" })
+          }
+          return Response.json({
+            id: "int_ok",
+            status: "completed",
+            steps: [
+              {
+                type: "model_output",
+                content: [{ type: "image", mime_type: "image/png", data: Buffer.from(PNG).toString("base64") }],
+              },
+            ],
+          })
         })
-      })
-      const fiber = yield* Effect.gen(function* () {
-        const generate = yield* Generate.Service
-        return yield* generate.image({
-          model: Ref.make({ providerID: Provider.ID.make("google"), id: ID.make("gemini-nano-banana-3") }),
-          prompt: "A lighthouse",
-        })
-      }).pipe(Effect.provide(layer), Effect.forkChild({ startImmediately: true }))
+        const fiber = yield* Effect.gen(function* () {
+          const generate = yield* Generate.Service
+          return yield* generate.image({
+            model: Ref.make({ providerID: Provider.ID.make("google"), id: ID.make("gemini-nano-banana-3") }),
+            prompt: "A lighthouse",
+          })
+        }).pipe(Effect.provide(layer), Effect.forkChild({ startImmediately: true }))
 
-      const result = yield* driveClock(fiber, firstRequest, 10)
-      expect(submits).toBe(2)
-      expect(result.images).toHaveLength(1)
-    }),
+        const result = yield* driveClock(fiber, firstRequest, 10)
+        expect(submits).toBe(2)
+        expect(result.images).toHaveLength(1)
+      }),
   )
 
   testEffect(Layer.empty).effect("continues retrying transient 503 failures on inline image routes", () =>
@@ -1490,8 +1527,7 @@ describe("queued transcription retry safety", () => {
     )
     const resolver = queued
       ? Layer.mock(ModelResolver.Service, {
-          resolveTranscription: (ref) =>
-            Effect.succeed(assemblyai({ apiKey: "assemblyai-key" }).transcription(ref.id)),
+          resolveTranscription: (ref) => Effect.succeed(assemblyai({ apiKey: "assemblyai-key" }).transcription(ref.id)),
         })
       : ModelResolver.layer.pipe(
           Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
@@ -1502,38 +1538,40 @@ describe("queued transcription retry safety", () => {
   }
   const audio = { data: Buffer.from(WAV).toString("base64"), mime: "audio/wav" }
 
-  testEffect(Layer.empty).effect("does not resubmit a queued transcription job when a later status poll fails with 503", () =>
-    Effect.gen(function* () {
-      let submits = 0
-      let polls = 0
-      const firstRequest = yield* Deferred.make<void>()
-      const layer = makeLayer(
-        firstRequest,
-        (request) => {
-          if (request.method === "POST" && request.url.endsWith("/v2/upload"))
-            return Response.json({ upload_url: "https://cdn.assemblyai.com/upload/u1" })
-          if (request.method === "POST" && request.url.endsWith("/v2/transcript")) {
-            submits++
-            return Response.json({ id: `tr_${submits}`, status: "queued" })
-          }
-          polls++
-          return Response.json({ error: "Service unavailable" }, { status: 503 })
-        },
-        true,
-      )
-      const fiber = yield* Effect.gen(function* () {
-        const generate = yield* Generate.Service
-        return yield* generate.transcription({
-          model: Ref.make({ providerID: Provider.ID.make("assemblyai"), id: ID.make("universal-2") }),
-          audio,
-        })
-      }).pipe(Effect.provide(layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+  testEffect(Layer.empty).effect(
+    "does not resubmit a queued transcription job when a later status poll fails with 503",
+    () =>
+      Effect.gen(function* () {
+        let submits = 0
+        let polls = 0
+        const firstRequest = yield* Deferred.make<void>()
+        const layer = makeLayer(
+          firstRequest,
+          (request) => {
+            if (request.method === "POST" && request.url.endsWith("/v2/upload"))
+              return Response.json({ upload_url: "https://cdn.assemblyai.com/upload/u1" })
+            if (request.method === "POST" && request.url.endsWith("/v2/transcript")) {
+              submits++
+              return Response.json({ id: `tr_${submits}`, status: "queued" })
+            }
+            polls++
+            return Response.json({ error: "Service unavailable" }, { status: 503 })
+          },
+          true,
+        )
+        const fiber = yield* Effect.gen(function* () {
+          const generate = yield* Generate.Service
+          return yield* generate.transcription({
+            model: Ref.make({ providerID: Provider.ID.make("assemblyai"), id: ID.make("universal-2") }),
+            audio,
+          })
+        }).pipe(Effect.provide(layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
 
-      const error = yield* driveClock(fiber, firstRequest)
-      expect(error).toMatchObject({ _tag: "Generate.ProviderRequestError", reason: "overloaded", status: 503 })
-      expect(submits).toBe(1)
-      expect(polls).toBeGreaterThanOrEqual(1)
-    }),
+        const error = yield* driveClock(fiber, firstRequest)
+        expect(error).toMatchObject({ _tag: "Generate.ProviderRequestError", reason: "overloaded", status: 503 })
+        expect(submits).toBe(1)
+        expect(polls).toBeGreaterThanOrEqual(1)
+      }),
   )
 
   testEffect(Layer.empty).effect("retries a queued transcription initial upload that failed with 503", () =>

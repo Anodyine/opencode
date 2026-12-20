@@ -195,7 +195,9 @@ export const text = Effect.fn("Generate.text")(function* (
     toolChoice: input.output === undefined ? undefined : { type: "tool", name: OUTPUT_TOOL },
   })
   const prepared = input.prepare ? yield* input.prepare(base) : { request: base, options: {} }
-  const send = (request: LLMRequest) => llm.generate(request, prepared.options).pipe(ModelRetry.retryOneShot)
+  const guarded = ModelResolver.guardHttp(model.admission, prepared.options.http)
+  const options = guarded ? { ...prepared.options, http: guarded } : prepared.options
+  const send = (request: LLMRequest) => llm.generate(request, options).pipe(ModelRetry.retryOneShot)
   const response = yield* send(prepared.request).pipe(
     // Some providers reject named tool_choice (#45953). Offer just the output tool and ask for it explicitly.
     Effect.catchIf(

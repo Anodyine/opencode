@@ -325,9 +325,12 @@ export const make = Effect.gen(function* () {
           ? new AIError({ reason: new AIError.ContentFilter({ message: contentFiltered.message }) })
           : undefined
         // A permission prompt can outlast the provider stream. Never turn a stale tool refusal
-        // into an automatic continuation on a replacement login.
+        // or a Location-close cancellation into an automatic continuation on a replacement login.
         const revoked =
-          admission && fibers.length && Exit.isSuccess(stream) && !tools.interrupted
+          admission &&
+          fibers.length &&
+          Exit.isSuccess(stream) &&
+          (!tools.interrupted || (tools.interactions.length > 0 && input.isLocationClosed()))
             ? yield* admission.check.pipe(
                 Effect.match({
                   onFailure: SessionModelRequest.authenticationError,

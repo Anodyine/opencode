@@ -6,13 +6,14 @@ import {
   type LanguageModel,
   type DecisionModel,
   type ImageModel,
+  type StreamOptions,
   type TranscriptionModel,
   type SpeechModel,
   type VideoModel,
   AIError,
   ProviderID,
 } from "@opencode/ai/effect"
-import { Context, Effect, Layer, Schema, Struct } from "effect"
+import { Context, Effect, Fiber, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { AISDKNative } from "./aisdk-native.js"
 import { Credential } from "./credential.js"
@@ -119,6 +120,28 @@ export type Error =
   | UnresolvedProviderVariablesError
   | UnsupportedCompactionError
   | Integration.AuthorizationError
+
+/** A rejected admission is a terminal authentication failure, including in HTTP middleware. */
+export const authenticationError = (error: { readonly message: string }) =>
+  new AIError({ reason: new AIError.Authentication({ message: error.message }) })
+
+/** Recheck rotating-grant admission on each HTTP dispatch without holding the gate across response reads. */
+export function guardHttp(
+  admission: Credential.Admission | undefined,
+  http: StreamOptions["http"],
+): StreamOptions["http"] {
+  if (!admission) return http
+  return (req, send) => {
+    const dispatch: typeof send = (request) =>
+      admission.enter.pipe(
+        Effect.mapError(authenticationError),
+        Effect.andThen(() => Effect.forkChild(send(request), { startImmediately: true })),
+        Effect.scoped,
+        Effect.flatMap(Fiber.join),
+      )
+    return http ? http(req, dispatch) : dispatch(req)
+  }
+}
 
 export interface Resolved {
   /** Route-level model for provider requests; its id is the provider API model id, which may differ from the catalog id. */
