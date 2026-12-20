@@ -3202,6 +3202,7 @@ export type ConfigEntry =
           mcp_apps?: boolean
           no_project?: boolean
           sidebar_multi_select?: boolean
+          credential_db?: boolean
           env_secrets?: boolean
           video_generate?:
             | boolean

@@ -58,6 +58,8 @@ export const registry = {
   no_project: "Start desktop sessions without choosing a project, each in its own persistent working directory.",
   sidebar_multi_select:
     "In the desktop and web app sidebar, select several sessions or tabs with shift-click and cmd/ctrl-click and act on them together: archive, delete, pin, mute, mark read, regenerate titles and close tabs.",
+  credential_db:
+    "Allow a separate SQLite credential store. Requires OPENCODE_FLAGS=credential_db and OPENCODE_CREDENTIAL_DB at server startup. Project settings cannot enable it.",
   env_secrets:
     "Store write-only environment secrets, inject them into shell commands and scrub them from tool output. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=env_secrets or experimental.env_secrets: true.",
 } as const satisfies Record<string, string>
@@ -70,6 +72,7 @@ export const optInOnly: ReadonlySet<Key> = new Set([
   "todo",
   "codemode_wait",
   "env_secrets",
+  "credential_db",
   "model_speeds",
   "idle_compaction",
 ])

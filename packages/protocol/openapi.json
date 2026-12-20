@@ -21991,6 +21991,9 @@
               "sidebar_multi_select": {
                 "type": "boolean"
               },
+              "credential_db": {
+                "type": "boolean"
+              },
               "env_secrets": {
                 "type": "boolean"
               },

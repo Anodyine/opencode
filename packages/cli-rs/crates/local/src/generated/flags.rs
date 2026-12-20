@@ -30,6 +30,7 @@ pub const FLAGS: &[&str] = &[
     "mcp_apps",
     "no_project",
     "sidebar_multi_select",
+    "credential_db",
     "env_secrets",
 ];
 
@@ -38,6 +39,7 @@ pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
     "codemode_wait",
     "env_secrets",
+    "credential_db",
     "model_speeds",
     "idle_compaction",
 ];

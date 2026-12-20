@@ -1,3 +1,5 @@
+import { FlagResolve } from "@opencode/core/flag/resolve"
+import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { createConnection } from "node:net"
@@ -406,5 +408,17 @@ it.live("advertises a 60 s HTTP/1.1 Keep-Alive timeout", () =>
     expect(head).toMatch(/^HTTP\/1\.1 200\b/)
     expect(head).toMatch(/\r\nconnection:\s*keep-alive\b/i)
     expect(head).toMatch(/\r\nkeep-alive:\s*timeout=60\b/i)
+  }),
+)
+
+it.live("rejects a credential database without explicit startup opt-in", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const error = yield* ServerProcess.start<never, never>({
+      password: "test",
+      port: 0,
+      database: { credentialPath: tmp.path + "/credentials.db" },
+    }).pipe(Effect.provideService(FlagResolve.Overrides, "all"), Effect.flip)
+    expect(String(error)).toContain("OPENCODE_FLAGS=credential_db")
   }),
 )

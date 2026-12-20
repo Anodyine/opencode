@@ -7,7 +7,7 @@ import type { SqlClient } from "effect/sql"
 import { Global } from "@opencode/util/global"
 import { closeSync, existsSync, openSync } from "node:fs"
 import { chmod, realpath, stat } from "node:fs/promises"
-import { resolve } from "path"
+import { basename, dirname, join, resolve } from "path"
 import { DatabaseMigration } from "./migration.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 
@@ -85,12 +85,22 @@ export function layer(options: Options = { path: ":memory:" }) {
   )
 }
 
+// SQLite owns these names and can truncate or unlink them as connections open and close.
+async function overlaps(history: string, credentials: string) {
+  if (history === ":memory:") return false
+  const canonical = async (file: string) =>
+    existsSync(file) ? realpath(file) : join(await realpath(dirname(file)), basename(file))
+  const paths = await Promise.all([canonical(history), canonical(credentials)])
+  const [a, b] = process.platform === "linux" ? paths : paths.map((file) => file.toLowerCase())
+  return ["", "-wal", "-shm", "-journal"].some((suffix) => a + suffix === b || b + suffix === a)
+}
+
 // This file can be shared by workers with private histories. Never bootstrap the
 // session schema or import a worker's legacy auth.json into the shared file.
 const openCredentials = Effect.fnUntraced(function* (path: string | undefined, data: string, history: string) {
   if (path === undefined) return
   const filename = resolve(data, path)
-  if (!path || path === ":memory:" || filename === history)
+  if (!path || path === ":memory:" || (yield* Effect.promise(() => overlaps(history, filename))))
     return yield* Effect.die(new Error("Expected a separate credential database file"))
   if (existsSync(filename) && !(yield* Effect.promise(() => stat(filename))).isFile())
     return yield* Effect.die(new Error("Expected a credential database file"))

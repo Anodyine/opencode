@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { chmod, stat, writeFile } from "node:fs/promises"
+import { chmod, readdir, stat, writeFile } from "node:fs/promises"
 import path from "path"
 import { sql } from "drizzle-orm"
 import legacyCredentials from "@opencode/core/database/migration/20260805200742_import_legacy_credentials"
@@ -46,17 +46,18 @@ describe.skipIf(process.platform === "win32")("Database file permissions", () =>
   })
 })
 
+const open = (data: string, options: Database.Options) =>
+  Effect.runPromise(
+    Database.Service.pipe(
+      Effect.provide(Database.layer(options)),
+      Effect.provideService(Global.Service, Global.make({ data })),
+    ),
+  )
+
 test("rejects a session database as a shared credential file", async () => {
   await using tmp = await tmpdir()
-  const open = (options: Database.Options) =>
-    Effect.runPromise(
-      Database.Service.pipe(
-        Effect.provide(Database.layer(options)),
-        Effect.provideService(Global.Service, Global.make({ data: tmp.path })),
-      ),
-    )
-  await open({ path: "history.db" })
-  await expect(open({ path: "other.db", credentialPath: "history.db" })).rejects.toThrow("credential")
+  await open(tmp.path, { path: "history.db" })
+  await expect(open(tmp.path, { path: "other.db", credentialPath: "history.db" })).rejects.toThrow("credential")
 })
 
 test("a private history never imports legacy credentials while a separate store is configured", async () => {
@@ -87,4 +88,15 @@ test("a private history never imports legacy credentials while a separate store 
     ),
   )
   expect(await run(Database.Service.use((database) => database.db.all("SELECT id FROM credential")))).toEqual([])
+})
+
+test("rejects overlapping history and credential SQLite files before creating them", async () => {
+  await using tmp = await tmpdir()
+  const file = "history.db"
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    const sidecar = file + suffix
+    await expect(open(tmp.path, { path: file, credentialPath: sidecar })).rejects.toThrow("separate credential")
+    await expect(open(tmp.path, { path: sidecar, credentialPath: file })).rejects.toThrow("separate credential")
+  }
+  expect(await readdir(tmp.path)).toEqual([])
 })

@@ -38,6 +38,7 @@ const every = (
   ...Record.map(ConfigFlag.registry, () => state),
   todo: { enabled: false, source: "default" },
   codemode_wait: { enabled: false, source: "default" },
+  credential_db: { enabled: false, source: "default" },
   env_secrets: { enabled: false, source: "default" },
   model_speeds: { enabled: false, source: "default" },
   idle_compaction: { enabled: false, source: "default" },

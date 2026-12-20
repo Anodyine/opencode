@@ -3,6 +3,7 @@ export * as ServerProcess from "./process"
 import { NodeHttpServer } from "@effect/platform-node"
 import { NodeHttpCompression, NodeStream } from "@effect/platform-node-shared"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
+import { FlagResolve } from "@opencode/core/flag/resolve"
 import { Bus } from "@opencode/core/bus"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { Automation } from "@opencode/core/automation"
@@ -123,6 +124,13 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
 ) {
   const password = options.password
   if (!password) return yield* Effect.fail(new Error("Missing server password"))
+  // Storage is process-wide and opens before any Location. A project's config must never select the credential store.
+  if (options.database?.credentialPath !== undefined) {
+    const overrides = yield* FlagResolve.Overrides
+    const flags = FlagResolve.resolve({ entries: [], channel: options.app?.channel ?? "unknown", overrides })
+    if (!flags.credential_db.enabled)
+      return yield* Effect.fail(new Error("OPENCODE_CREDENTIAL_DB requires OPENCODE_FLAGS=credential_db"))
+  }
   const hostname = options.hostname ?? "127.0.0.1"
   const port = Option.fromNullishOr(options.port)
   const shutdown = yield* Latch.make()
