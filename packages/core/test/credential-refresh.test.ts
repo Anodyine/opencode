@@ -24,6 +24,64 @@ const create = Effect.gen(function* () {
 const always = () => true
 
 describe("Credential.refresh", () => {
+  it.live("refuses to replay a rotating grant after losing the reply and reopening the store", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const worker = () =>
+        Layer.fresh(
+          LayerNode.compile(Credential.node, {
+            replacements: [Database.node.replace(Database.configured({ path: path.join(tmp.path, "opencode.db") }))],
+          }),
+        )
+      const id = yield* create.pipe(Effect.provide(worker()))
+      const spent = new Set<string>()
+      const attempts: string[] = []
+      const exchange = Credential.Service.use((credentials) =>
+        credentials.refresh(id, {
+          rotating: true,
+          stale: always,
+          refresh: (current) =>
+            Effect.gen(function* () {
+              attempts.push(current.refresh)
+              if (spent.has(current.refresh)) return yield* Effect.fail(new Error("invalid_grant"))
+              spent.add(current.refresh)
+              if (current.refresh === "old-refresh") return yield* Effect.fail(new Error("lost reply"))
+              return oauth("new-access", "new-refresh", 2)
+            }),
+        }),
+      )
+      expect(yield* exchange.pipe(Effect.flip, Effect.provide(worker()))).toHaveProperty("message", "lost reply")
+      const failure = yield* exchange.pipe(Effect.flip, Effect.provide(worker()))
+      expect(attempts).toEqual(["old-refresh"])
+      expect(failure).toHaveProperty("message", expect.stringContaining("Sign in again"))
+      yield* Credential.Service.use((credentials) =>
+        credentials.update(id, { value: oauth("signed-in", "replacement", 1) }),
+      ).pipe(Effect.provide(worker()))
+      expect(yield* exchange.pipe(Effect.provide(worker()))).toEqual(oauth("new-access", "new-refresh", 2))
+      const current = yield* Credential.Service.use((credentials) =>
+        credentials.refresh(id, { rotating: true, stale: () => false, refresh: () => Effect.die("unexpected replay") }),
+      ).pipe(Effect.provide(worker()))
+      expect(current).toEqual(oauth("new-access", "new-refresh", 2))
+      expect(attempts).toEqual(["old-refresh", "replacement"])
+    }),
+  )
+
+  it.effect("a rotating issuer must return a replacement grant before another exchange", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const id = yield* create
+      const failure = yield* credentials
+        .refresh(id, {
+          rotating: true,
+          stale: always,
+          refresh: (current) => Effect.succeed({ ...current, access: "updated" }),
+        })
+        .pipe(Effect.flip)
+      expect(failure).toHaveProperty("message", expect.stringContaining("Sign in again"))
+      expect((yield* credentials.get(id))?.value).toMatchObject({ refresh: "" })
+    }),
+  )
+
   it.live("keeps the refresh lock beside shared credentials across private state directories", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
@@ -97,6 +155,26 @@ describe("Credential.refresh", () => {
       })
       expect(result).toEqual(replaced)
       expect((yield* credentials.get(id))?.value).toEqual(replaced)
+    }),
+  )
+
+  it.effect("a later sign-in wins over a rotating exchange that completes late", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const id = yield* create
+      const replacement = oauth("replacement", "replacement-grant", 3)
+      const result = yield* credentials.refresh(id, {
+        rotating: true,
+        stale: always,
+        refresh: () =>
+          Effect.gen(function* () {
+            expect((yield* credentials.get(id))?.value).toMatchObject({ access: "", refresh: "" })
+            yield* credentials.update(id, { value: replacement })
+            return oauth("late-access", "late-grant", 2)
+          }),
+      })
+      expect(result).toEqual(replacement)
+      expect((yield* credentials.get(id))?.value).toEqual(replacement)
     }),
   )
 

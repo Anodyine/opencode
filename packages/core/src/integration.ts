@@ -92,6 +92,8 @@ export interface OAuthImplementation {
     readonly required?: IntegrationConnection.Status
   }
   readonly authorize: (answer: Form.Answer) => Effect.Effect<OAuthAuthorization, unknown, Scope.Scope>
+  /** The issuer consumes a refresh token on use, even if the response is lost. */
+  readonly rotatingRefresh?: boolean
   readonly refresh?: (credential: Credential.OAuth) => Effect.Effect<Credential.OAuth, unknown>
   /** Signs the credential out remotely before it is removed; a failure is logged and removal continues. */
   readonly revoke?: (credential: Credential.OAuth) => Effect.Effect<void, unknown>
@@ -824,10 +826,16 @@ const layer = Layer.effect(
           const credential = yield* credentials.get(connection.id)
           if (!credential) return undefined
           if (credential.value.type !== "oauth") return credential.value
-          const refresh = implementationFor(credential.integrationID, credential.value.methodID)?.refresh
-          if (!refresh || !Credential.expiring(credential.value, yield* Clock.currentTimeMillis))
+          const method = implementationFor(credential.integrationID, credential.value.methodID)
+          if (!method?.refresh || !Credential.expiring(credential.value, yield* Clock.currentTimeMillis))
             return credential.value
-          return yield* authorize(credentials.refresh(credential.id, { stale: Credential.expiring, refresh }))
+          return yield* authorize(
+            credentials.refresh(credential.id, {
+              stale: Credential.expiring,
+              rotating: method.rotatingRefresh,
+              refresh: method.refresh,
+            }),
+          )
         }),
         key: Effect.fn("Integration.connection.key")(function* (input) {
           const method = state

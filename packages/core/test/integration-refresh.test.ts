@@ -1,10 +1,13 @@
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
+import { readdir, utimes } from "node:fs/promises"
+import path from "node:path"
 import { Context, Deferred, Effect, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
+import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(Layer.empty)
@@ -116,3 +119,92 @@ it.effect("bounds a stuck integration refresh and allows a later attempt", () =>
     expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "new" })
   }),
 )
+
+it.effect("requires a new sign-in after a rotating refresh times out", () =>
+  Effect.gen(function* () {
+    const services = yield* locations
+    const integrationID = Integration.ID.make("test")
+    const methodID = Integration.MethodID.make("single-use")
+    const entered = yield* Deferred.make<void>()
+    const attempts: string[] = []
+    yield* services.a.transform((editor) =>
+      editor.method.update({
+        integrationID,
+        method: { id: methodID, type: "oauth", label: "OAuth" },
+        authorize: () => Effect.die("unused"),
+        rotatingRefresh: true,
+        refresh: (current) =>
+          Effect.gen(function* () {
+            attempts.push(current.refresh)
+            if (attempts.length > 1) return yield* Effect.fail(new Error("invalid_grant"))
+            yield* Deferred.succeed(entered, undefined)
+            return yield* Effect.never
+          }),
+      }),
+    )
+    const saved = yield* services.credentials.create({
+      integrationID,
+      value: Credential.OAuth.make({ type: "oauth", methodID, access: "old", refresh: "grant", expires: 1 }),
+    })
+    const connection = { type: "credential" as const, id: saved.id, label: saved.label, method: "oauth" as const }
+    const attempt = services.a.connection.resolve(connection).pipe(Effect.flip)
+    const first = yield* attempt.pipe(Effect.forkScoped)
+    yield* Deferred.await(entered)
+    yield* TestClock.adjust("30 seconds")
+    expect(yield* Fiber.join(first)).toBeInstanceOf(Integration.AuthorizationError)
+    expect((yield* attempt).message).toContain("Sign in again")
+    expect(attempts).toEqual(["grant"])
+  }),
+)
+
+test("a worker killed after rotation leaves the shared login requiring a new sign-in", async () => {
+  await using tmp = await tmpdir()
+  const credentialPath = path.join(tmp.path, "credentials.db")
+  const attempts: string[] = []
+  const received = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  using issuer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const token = new URLSearchParams(await request.text()).get("refresh_token")
+      attempts.push(token ?? "")
+      if (attempts.length > 1) return Response.json({ error: "invalid_grant" }, { status: 400 })
+      received.resolve()
+      await release.promise
+      return Response.json({ access_token: "fresh", refresh_token: "next" })
+    },
+  })
+  const worker = () =>
+    Bun.spawn(
+      [process.execPath, path.join(import.meta.dir, "fixture/rotating-refresh.ts"), credentialPath, issuer.url.href],
+      { stdout: "pipe", stderr: "pipe" },
+    )
+  const first = worker()
+  try {
+    await Promise.race([
+      received.promise,
+      first.exited.then(async () => {
+        throw new Error(await new Response(first.stderr).text())
+      }),
+    ])
+  } finally {
+    first.kill("SIGKILL")
+    await first.exited
+    release.resolve()
+  }
+
+  // Age the orphan's heartbeat so the next process reclaims the lock without a real stale-lock delay.
+  const dir = credentialPath + ".locks"
+  for (const lock of await readdir(dir)) await utimes(path.join(dir, lock, "heartbeat"), 0, 0)
+  const next = worker()
+  const [output, errors, code] = await Promise.all([
+    new Response(next.stdout).text(),
+    new Response(next.stderr).text(),
+    next.exited,
+  ])
+  expect(errors).toBe("")
+  expect(code).toBe(0)
+  expect(attempts).toEqual(["single-use"])
+  expect(output).toContain("Sign in again")
+})

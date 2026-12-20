@@ -144,6 +144,7 @@ export const GitLabPlugin = define({
           ]),
         },
         label: (value) => new URL(credentialInstanceUrl(value.metadata)).host,
+        rotatingRefresh: true,
         refresh: (value) => {
           const instanceUrl = credentialInstanceUrl(value.metadata)
           const clientID = credentialClientID(value.metadata)

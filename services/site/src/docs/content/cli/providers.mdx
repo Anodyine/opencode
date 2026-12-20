@@ -126,6 +126,9 @@ interactive terminal, pass both the integration and the account's label or crede
 opencode auth logout anthropic work
 ```
 
+If OpenCode reports an interrupted OAuth refresh, sign in again. The provider may have consumed the previous
+refresh token before OpenCode could save its replacement. Restarting the server cannot recover that login.
+
 In the TUI, `/connect` provides the same add, activate, rename, and delete operations for saved accounts.
 
 ## Storage

@@ -219,6 +219,7 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
           }),
         }
       }),
+    rotatingRefresh: true,
     refresh: (value) =>
       refresh(value, app).pipe(
         Effect.tapError((error) =>

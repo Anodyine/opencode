@@ -72,6 +72,8 @@ export type IntegrationOAuthMethodRegistration = {
   readonly integrationID: string
   readonly method: IntegrationOAuthMethod
   readonly authorize: (answer: Form.Answer) => Promise<IntegrationOAuthAuthorization>
+  /** Set for single-use refresh tokens. An interrupted exchange then requires a new sign-in. */
+  readonly rotatingRefresh?: boolean
   readonly refresh?: (credential: Credential.OAuth) => Promise<Credential.OAuth>
   /** Signs the credential out remotely before it is removed. A rejection is logged and the credential is still removed. */
   readonly revoke?: (credential: Credential.OAuth) => Promise<void>

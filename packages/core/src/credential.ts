@@ -1,6 +1,6 @@
 export * as Credential from "./credential.js"
 
-import { asc, desc, eq, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, sql, type SQL } from "drizzle-orm"
 import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { CredentialLegacy } from "@opencode/schema/credential-legacy"
@@ -57,6 +57,8 @@ export interface Interface {
   readonly refresh: (
     id: ID,
     input: {
+      /** The issuer consumes the refresh token, even if its reply never arrives. */
+      readonly rotating?: boolean
       readonly stale: (current: OAuth, now: number) => boolean
       readonly refresh: (current: OAuth) => Effect.Effect<OAuth, unknown>
     },
@@ -157,28 +159,67 @@ const layer = Layer.effect(
         }),
       )
 
+    const decodeOAuth = Schema.decodeUnknownSync(OAuth)
+    const readOAuth = Effect.fnUntraced(function* (id: ID) {
+      const row = yield* db
+        .select({
+          integrationID: CredentialTable.integration_id,
+          value: CredentialTable.value,
+          raw: sql<string>`${CredentialTable.value}`,
+        })
+        .from(CredentialTable)
+        .where(eq(CredentialTable.id, id))
+        .get()
+        .pipe(Effect.orDie)
+      if (!row?.integrationID || row.value.type !== "oauth") return
+      if (row.value.refreshPending !== undefined)
+        return yield* Effect.fail(new Error("OAuth refresh was interrupted. Sign in again to continue."))
+      return { integrationID: row.integrationID, value: decodeOAuth(row.value), raw: row.raw }
+    })
+
+    // Compare the stored JSON verbatim. A concurrent sign-in wins, while a label or selection change survives.
+    const replace = (id: ID, expected: string, value: typeof CredentialTable.$inferInsert.value) =>
+      db
+        .update(CredentialTable)
+        .set({ value })
+        .where(and(eq(CredentialTable.id, id), sql`${CredentialTable.value} = ${expected}`))
+        .returning({ raw: sql<string>`${CredentialTable.value}` })
+        .get()
+        .pipe(Effect.orDie)
+
+    const changed = Effect.fnUntraced(function* (id: ID) {
+      yield* Effect.logWarning("credential refresh discarded", { credentialID: id, reason: "changed_meanwhile" })
+      return (yield* readOAuth(id))?.value
+    })
+
     const service: Interface = Service.of({
       refresh: Effect.fn("Credential.refresh")((id, input) =>
         lock(
           id,
           Effect.gen(function* () {
-            const current = yield* service.get(id)
-            if (current?.value.type !== "oauth") return undefined
+            const current = yield* readOAuth(id)
+            if (!current) return undefined
             if (!input.stale(current.value, yield* Clock.currentTimeMillis)) {
               yield* Effect.logInfo("credential refresh skipped", { credentialID: id, reason: "already_refreshed" })
               return current.value
             }
+            // Commit before contacting a single-use issuer. Keep the grant out of credential exports
+            // and force other resolvers through the refresh lock (an expiry of zero means no expiry).
+            // A lost reply, timeout or process exit leaves a marker that no later caller can spend.
+            const claim = input.rotating
+              ? yield* replace(id, current.raw, {
+                  ...current.value,
+                  access: "",
+                  refresh: "",
+                  expires: 1,
+                  refreshPending: crypto.randomUUID(),
+                })
+              : current
+            if (!claim) return yield* changed(id)
             const value = yield* input.refresh(current.value).pipe(Effect.timeout("30 seconds"))
-            const latest = yield* service.get(id)
-            if (latest?.value.type !== "oauth") return undefined
-            if (latest.value.access !== current.value.access || latest.value.refresh !== current.value.refresh) {
-              yield* Effect.logWarning("credential refresh discarded", {
-                credentialID: id,
-                reason: "changed_meanwhile",
-              })
-              return latest.value
-            }
-            yield* service.update(id, { value })
+            if (input.rotating && (!value.access || !value.refresh || value.refresh === current.value.refresh))
+              return yield* Effect.fail(new Error("OAuth refresh did not return a new token pair. Sign in again."))
+            if (!(yield* replace(id, claim.raw, value))) return yield* changed(id)
             // A routine renewal changes nothing clients show, but one that leaves no token, such as a refresh the
             // issuer refused, turns the connection into one that needs a new sign-in.
             if (!value.access && !value.refresh && (current.value.access || current.value.refresh))

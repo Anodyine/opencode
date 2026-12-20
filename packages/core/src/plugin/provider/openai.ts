@@ -120,6 +120,7 @@ const browser = (app: App.Info) =>
           submit: OauthRedirect.submit({ state, callback: code, received: (value) => value }),
         }
       }),
+    rotatingRefresh: true,
     refresh: (value) => refresh(browserMethodID, value, app),
   }) satisfies IntegrationOAuthMethodRegistration
 
@@ -243,6 +244,7 @@ const headless = (app: App.Info) =>
           }),
         }
       }),
+    rotatingRefresh: true,
     refresh: (value) => refresh(headlessMethodID, value, app),
   }) satisfies IntegrationOAuthMethodRegistration
 

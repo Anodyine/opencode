@@ -616,6 +616,7 @@ type IntegrationOAuthMethodRegistration = {
   readonly integrationID: string
   readonly method: IntegrationOAuthMethod
   readonly authorize: (answer: Form.Answer) => Effect.Effect<IntegrationOAuthAuthorization, unknown, Scope.Scope>
+  readonly rotatingRefresh?: boolean
   readonly refresh?: (credential: Credential.OAuth) => Effect.Effect<Credential.OAuth, unknown>
   readonly label?: (credential: Credential.OAuth) => string | undefined
 }
@@ -641,6 +642,22 @@ interface IntegrationDomain extends Omit<IntegrationApi<unknown>, "wellknown"> {
   }
 }
 ```
+
+If your issuer consumes a refresh token on use, set `rotatingRefresh: true` on the OAuth method in the Effect or
+Promise SDK. Return a new access token and a different refresh token from `refresh`. Send the grant only once.
+
+```ts
+editor.method.update({
+  integrationID: "acme",
+  method: { id: "device", type: "oauth", label: "Sign in with Acme" },
+  authorize,
+  rotatingRefresh: true,
+  refresh,
+})
+```
+
+OpenCode records the pending exchange before calling `refresh`. If the call fails, times out or stops before the new
+pair is saved, the next attempt requires a new sign-in. Leave this option unset for reusable refresh tokens.
 
 ### MCP
 
