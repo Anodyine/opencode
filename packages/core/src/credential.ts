@@ -85,7 +85,8 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Cr
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const db = (yield* Database.Service).db
+    const database = yield* Database.Service
+    const db = database.credentials?.db ?? database.db
     const bus = yield* Bus.Service
     const flock = yield* EffectFlock.Service
     const scope = yield* Effect.scope
@@ -147,7 +148,7 @@ const layer = Layer.effect(
           // The global scope owns the operation, not the first Session or Location waiting for it.
           // The file lock extends this to other processes sharing the database.
           const fiber = yield* operation.pipe(
-            flock.withLock(`credential-refresh:${id}`),
+            flock.withLock(`credential-refresh:${id}`, database.credentials?.locks),
             Effect.ensuring(Effect.sync(() => pending.delete(id))),
             Effect.forkIn(scope),
           )

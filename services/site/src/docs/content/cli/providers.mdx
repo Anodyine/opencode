@@ -141,3 +141,19 @@ can change it. Do not edit the database to manage credentials; use `/connect` or
 
 V2 imports supported credentials from the legacy `auth.json` in the OpenCode data directory during its database
 migration. New and updated credentials are stored in SQLite rather than written back to that file.
+
+To share saved accounts between standalone workers with separate histories, set `OPENCODE_CREDENTIAL_DB` on each
+server. Give each worker its own `OPENCODE_DB`. For example, run this in each worker's private home with the same
+writable directory mounted at `/shared`.
+
+```bash
+export OPENCODE_CREDENTIAL_DB=/shared/credentials.db
+export OPENCODE_DB="$HOME/opencode.db"
+opencode auth list --standalone
+```
+
+- Use a new file in a private directory on a local filesystem. Share the directory so SQLite sidecars and refresh
+  locks are visible to every worker. Relative paths resolve under the server's data directory.
+- Sign in once with the setting enabled. OpenCode leaves existing accounts in place and skips the legacy import.
+  Unset the variable to use the original database again.
+- Every worker with access can read, switch, update and remove every account in the shared store.

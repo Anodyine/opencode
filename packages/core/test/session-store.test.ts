@@ -1,6 +1,9 @@
 import { describe, expect } from "bun:test"
+import path from "node:path"
+import { Credential } from "@opencode/core/credential"
+import { Integration } from "@opencode/schema/integration"
 import { asc, eq } from "drizzle-orm"
-import { DateTime, Effect } from "effect"
+import { DateTime, Effect, Layer } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -22,6 +25,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
@@ -161,6 +165,55 @@ const insertIdle = (sessionID: Session.ID, seq: number) =>
   })
 
 describe("SessionStore", () => {
+  it.live("shares credentials without sharing sessions or messages between database files", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const worker = (name: string) =>
+        Layer.fresh(
+          AppNodeBuilder.build(
+            LayerNode.group([Credential.node, Database.node, Bus.node, SessionProjector.node, SessionStore.node]),
+            [
+              Bus.node.replace(Bus.configured({ persist: true })),
+              Database.node.replace(
+                Database.configured({
+                  path: path.join(tmp.path, name + ".db"),
+                  credentialPath: path.join(tmp.path, "credentials.db"),
+                }),
+              ),
+            ],
+          ),
+        )
+      const sessionID = Session.ID.make("ses_private")
+      const created = yield* Effect.gen(function* () {
+        const credentials = yield* Credential.Service
+        const store = yield* SessionStore.Service
+        yield* seedSessions([{ id: sessionID, updated: 1 }])
+        yield* insertAssistant({ sessionID, id: "msg_private", seq: 2, text: "private" })
+        expect(yield* store.messages({ sessionID })).toHaveLength(1)
+        return yield* credentials.create({
+          integrationID: Integration.ID.make("test"),
+          value: Credential.Key.make({ type: "key", key: "synthetic" }),
+        })
+      }).pipe(Effect.provide(worker("first")))
+
+      yield* Effect.gen(function* () {
+        const credentials = yield* Credential.Service
+        const store = yield* SessionStore.Service
+        expect(yield* credentials.get(created.id)).toEqual(created)
+        expect(yield* store.list()).toEqual([])
+        expect(yield* store.messages({ sessionID })).toEqual([])
+        yield* credentials.remove(created.id)
+      }).pipe(Effect.provide(worker("second")))
+
+      yield* Effect.gen(function* () {
+        const credentials = yield* Credential.Service
+        const store = yield* SessionStore.Service
+        expect(yield* credentials.all()).toEqual([])
+        expect(yield* store.messages({ sessionID })).toHaveLength(1)
+      }).pipe(Effect.provide(worker("first")))
+    }),
+  )
+
   it.effect("includes migrated root sessions without treating every missing subpath as the root", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

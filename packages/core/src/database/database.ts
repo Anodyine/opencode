@@ -6,8 +6,8 @@ import { Context, Effect, Layer, Schema, Semaphore } from "effect"
 import type { SqlClient } from "effect/sql"
 import { Global } from "@opencode/util/global"
 import { closeSync, existsSync, openSync } from "node:fs"
-import { chmod } from "node:fs/promises"
-import { isAbsolute, join } from "path"
+import { chmod, realpath, stat } from "node:fs/promises"
+import { resolve } from "path"
 import { DatabaseMigration } from "./migration.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 
@@ -16,10 +16,12 @@ type DatabaseShape = Effect.Success<typeof makeDatabase>
 
 export interface Interface {
   db: DatabaseShape
+  credentials?: { db: DatabaseShape; locks: string }
 }
 
 export const Options = Schema.Struct({
   path: Schema.optional(Schema.String),
+  credentialPath: Schema.optional(Schema.String),
 })
 export type Options = typeof Options.Type
 
@@ -32,7 +34,11 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/st
 // cross-object I/O.
 // Only a database file the user opens imports their legacy auth.json; in-memory and injected databases belong to
 // embedders and tests, which must not pick up the user's credentials.
-const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentials = false) =>
+const databaseLayer = (
+  lock: Effect.Effect<Semaphore.Semaphore>,
+  legacyCredentials = false,
+  credentials?: Interface["credentials"],
+) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
@@ -48,7 +54,7 @@ const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentia
       const semaphore = yield* lock
       yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials }))
 
-      return { db }
+      return { db, credentials }
     }).pipe(Effect.orDie),
   )
 
@@ -67,19 +73,55 @@ function lockFor(filename: string) {
 export function layer(options: Options = { path: ":memory:" }) {
   return Layer.unwrap(
     Effect.gen(function* () {
-      const provide = (filename: string) =>
-        (filename === ":memory:"
-          ? databaseLayer(Semaphore.make(1))
-          : databaseLayer(Effect.succeed(lockFor(filename)), true)
-        ).pipe(Layer.provide(sqliteLayer({ filename })))
-      const filename = options.path ?? ":memory:"
-      if (filename === ":memory:") return provide(filename)
-      const file = isAbsolute(filename) ? filename : join((yield* Global.Service).data, filename)
-      yield* Effect.promise(() => restrictToOwner(file))
-      return provide(file)
+      const global = yield* Global.Service
+      const file = options.path ?? ":memory:"
+      const filename = file === ":memory:" ? file : resolve(global.data, file)
+      const credentials = yield* openCredentials(options.credentialPath, global.data, filename)
+      const memory = filename === ":memory:"
+      if (!memory) yield* Effect.promise(() => restrictToOwner(filename))
+      const lock = memory ? Semaphore.make(1) : Effect.succeed(lockFor(filename))
+      return databaseLayer(lock, !memory && !credentials, credentials).pipe(Layer.provide(sqliteLayer({ filename })))
     }),
   )
 }
+
+// This file can be shared by workers with private histories. Never bootstrap the
+// session schema or import a worker's legacy auth.json into the shared file.
+const openCredentials = Effect.fnUntraced(function* (path: string | undefined, data: string, history: string) {
+  if (path === undefined) return
+  const filename = resolve(data, path)
+  if (!path || path === ":memory:" || filename === history)
+    return yield* Effect.die(new Error("Expected a separate credential database file"))
+  if (existsSync(filename) && !(yield* Effect.promise(() => stat(filename))).isFile())
+    return yield* Effect.die(new Error("Expected a credential database file"))
+  yield* Effect.promise(() => restrictToOwner(filename))
+  const client = yield* Layer.build(sqliteLayer({ filename }))
+  const db = yield* makeDatabase.pipe(Effect.provide(client))
+  const other = yield* db
+    .get(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name <> 'credential' LIMIT 1",
+    )
+    .pipe(Effect.orDie)
+  if (other) return yield* Effect.die(new Error("Expected a database containing only credentials"))
+  yield* db
+    .run(
+      `CREATE TABLE IF NOT EXISTS credential (
+          id text PRIMARY KEY,
+          integration_id text,
+          label text NOT NULL,
+          value text NOT NULL,
+          connector_id text,
+          method_id text,
+          active integer,
+          time_created integer NOT NULL,
+          time_updated integer NOT NULL
+        )`,
+    )
+    .pipe(Effect.orDie)
+  // Workers may have different state directories or reach this file through different symlinks.
+  const canonical = yield* Effect.promise(() => realpath(filename))
+  return { db, locks: canonical + ".locks" }
+})
 
 // SQLite creates new sidecars with the database's mode, but does not tighten existing sidecars.
 // Windows relies on the user profile directory's inherited ACLs instead of POSIX modes.

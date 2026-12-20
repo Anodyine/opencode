@@ -46,7 +46,7 @@ export function apply(db: Database, options = { legacyCredentials: true }) {
       sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND substr(name, 1, 1) <> '_'`,
     )
     if (tables.some((table) => table.name === "session" || table.name === "session_v2"))
-      return yield* applyOnly(db, migrations)
+      return yield* applyOnly(db, migrations, options)
     if (tables.length > 0) return yield* Effect.die(new Error("Database is not empty and has no session table"))
     const started = Date.now()
     yield* Effect.logInfo("database schema bootstrap started", { migrations: migrations.length })
@@ -71,7 +71,7 @@ export function apply(db: Database, options = { legacyCredentials: true }) {
   })
 }
 
-export function applyOnly(db: Database, input: Migration[]) {
+export function applyOnly(db: Database, input: Migration[], options = { legacyCredentials: true }) {
   return Effect.gen(function* () {
     yield* db.run(
       sql`CREATE TABLE IF NOT EXISTS ${sql.identifier("migration")} (id TEXT PRIMARY KEY, time_completed INTEGER NOT NULL)`,
@@ -138,7 +138,7 @@ export function applyOnly(db: Database, input: Migration[]) {
           if (migration.foreignKeys === false && nativeTransactions) {
             yield* tx.run(sql`PRAGMA defer_foreign_keys = ON`)
           }
-          yield* execute(migration, tx)
+          if (options.legacyCredentials || migration.id !== legacyCredentials.id) yield* execute(migration, tx)
           yield* tx.run(
             sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${migration.id}, ${Date.now()})`,
           )

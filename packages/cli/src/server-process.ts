@@ -114,6 +114,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           simulation: truthy(process.env.OPENCODE_SIMULATE),
           database: {
             path: databasePath(global.data),
+            credentialPath: process.env.OPENCODE_CREDENTIAL_DB,
           },
           models: {
             url: process.env.OPENCODE_MODELS_URL,

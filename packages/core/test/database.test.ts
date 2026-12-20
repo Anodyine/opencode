@@ -1,16 +1,18 @@
 import { describe, expect, test } from "bun:test"
 import { chmod, stat, writeFile } from "node:fs/promises"
 import path from "path"
+import { sql } from "drizzle-orm"
+import legacyCredentials from "@opencode/core/database/migration/20260805200742_import_legacy_credentials"
 import { Effect, Layer } from "effect"
 import { Database } from "@opencode/core/database/database"
 import { Global } from "@opencode/util/global"
 import { tmpdir } from "./fixture/tmpdir"
 
 // Read while the connection is open: SQLite may remove the sidecars on close.
-const openModes = (filename: string) =>
+const openModes = (filename: string, options: Database.Options = { path: filename }) =>
   Effect.runPromise(
     Effect.gen(function* () {
-      yield* Layer.build(Database.layer({ path: filename }))
+      yield* Layer.build(Database.layer(options))
       return yield* Effect.promise(() =>
         Promise.all(["", "-wal", "-shm"].map(async (suffix) => (await stat(filename + suffix)).mode & 0o777)),
       )
@@ -22,6 +24,12 @@ describe.skipIf(process.platform === "win32")("Database file permissions", () =>
     await using tmp = await tmpdir()
 
     expect(await openModes(path.join(tmp.path, "opencode.db"))).toEqual([0o600, 0o600, 0o600])
+  })
+
+  test("also restricts a separate credential database and its sidecars", async () => {
+    await using tmp = await tmpdir()
+    const credentialPath = path.join(tmp.path, "credentials.db")
+    expect(await openModes(credentialPath, { credentialPath })).toEqual([0o600, 0o600, 0o600])
   })
 
   test("tightens an existing database and sidecars", async () => {
@@ -36,4 +44,47 @@ describe.skipIf(process.platform === "win32")("Database file permissions", () =>
 
     expect(await openModes(filename)).toEqual([0o600, 0o600, 0o600])
   })
+})
+
+test("rejects a session database as a shared credential file", async () => {
+  await using tmp = await tmpdir()
+  const open = (options: Database.Options) =>
+    Effect.runPromise(
+      Database.Service.pipe(
+        Effect.provide(Database.layer(options)),
+        Effect.provideService(Global.Service, Global.make({ data: tmp.path })),
+      ),
+    )
+  await open({ path: "history.db" })
+  await expect(open({ path: "other.db", credentialPath: "history.db" })).rejects.toThrow("credential")
+})
+
+test("a private history never imports legacy credentials while a separate store is configured", async () => {
+  await using tmp = await tmpdir()
+  await writeFile(path.join(tmp.path, "auth.json"), JSON.stringify({ example: { type: "api", key: "synthetic" } }))
+  const run = <A, E>(action: Effect.Effect<A, E, Database.Service>) =>
+    Effect.runPromise(
+      action.pipe(
+        Effect.provide(Database.layer({ path: "history.db", credentialPath: "credentials.db" })),
+        Effect.provideService(Global.Service, Global.make({ data: tmp.path })),
+      ),
+    )
+  await run(
+    Database.Service.use((database) =>
+      Effect.gen(function* () {
+        expect(yield* database.db.all("SELECT id FROM credential")).toEqual([])
+        if (!database.credentials) throw new Error("Missing credential store")
+        const shared = database.credentials.db
+        expect(yield* shared.all("SELECT id FROM credential")).toEqual([])
+        expect(yield* shared.all("SELECT name FROM sqlite_master WHERE type = 'table'")).toEqual([
+          { name: "credential" },
+        ])
+        const columns = "PRAGMA table_info(credential)"
+        expect(yield* shared.all(columns)).toEqual(yield* database.db.all(columns))
+        // Reopen with the legacy import still pending, as on an upgrade from an earlier release.
+        yield* database.db.run(sql`DELETE FROM migration WHERE id = ${legacyCredentials.id}`)
+      }),
+    ),
+  )
+  expect(await run(Database.Service.use((database) => database.db.all("SELECT id FROM credential")))).toEqual([])
 })

@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Fiber } from "effect"
+import path from "node:path"
+import { readdir } from "node:fs/promises"
+import { Database } from "@opencode/core/database/database"
+import { Global } from "@opencode/util/global"
+import { tmpdirScoped } from "./fixture/tmpdir"
+import { Deferred, Effect, Fiber, Layer } from "effect"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/schema/integration"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -19,6 +24,43 @@ const create = Effect.gen(function* () {
 const always = () => true
 
 describe("Credential.refresh", () => {
+  it.live("keeps the refresh lock beside shared credentials across private state directories", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const credentialPath = path.join(tmp.path, "credentials.db")
+      const worker = (name: string) =>
+        Layer.fresh(
+          LayerNode.compile(Credential.node, {
+            replacements: [
+              Global.node.replace(Global.layerWith({ state: path.join(tmp.path, name) })),
+              Database.node.replace(Database.configured({ credentialPath })),
+            ],
+          }),
+        )
+      const id = yield* create.pipe(Effect.provide(worker("first")))
+      const value = oauth("new-access", "new-refresh", 2)
+      let calls = 0
+      const refresh = Credential.Service.use((credentials) =>
+        credentials.refresh(id, {
+          stale: (current) => current.access === "old-access",
+          refresh: () =>
+            Effect.gen(function* () {
+              calls++
+              const locks = yield* Effect.promise(() => readdir(credentialPath + ".locks"))
+              expect(locks.filter((name) => name.endsWith(".lock"))).toHaveLength(1)
+              return value
+            }),
+        }),
+      )
+      const results = yield* Effect.all(
+        ["first", "second"].map((name) => refresh.pipe(Effect.provide(worker(name)))),
+        { concurrency: 2 },
+      )
+      expect(results).toEqual([value, value])
+      expect(calls).toBe(1)
+    }),
+  )
+
   it.effect("saves the refreshed value", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service
