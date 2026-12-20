@@ -185,6 +185,43 @@ export const GithubCopilotPlugin = define({
     )
     // A switched or replaced credential must not inherit another account's verdict.
     let checked: Checked | undefined
+    const checkAccount = Effect.fn("GithubCopilotPlugin.checkAccount")(function* (
+      connection: NonNullable<Effect.Success<ReturnType<typeof ctx.integration.connection.active>>>,
+      credential: Credential.Value,
+      options: ProviderRefresh.Options,
+      reuseChecked = false,
+    ) {
+      const token = copilotToken(credential)
+      if (!token) return undefined
+      const metadata = credential.type === "oauth" ? credential.metadata : undefined
+      const domain = loginDomain(metadata)
+      if (!domain) return undefined
+      const account = accountKey(IntegrationConnection.key(connection), token, domain)
+      if (credential.type === "oauth" && expired(credential, clock.currentTimeMillisUnsafe())) {
+        const result: Account = { state: "expired" }
+        checked = { key: account, result }
+        return { token, metadata, result }
+      }
+      if (reuseChecked && checked?.key === account) return { token, metadata, result: checked.result }
+      const result: Account = yield* cache
+        .get({
+          key: account,
+          ...options,
+          load: ctx.integration.connection.resolve(connection).pipe(
+            Effect.flatMap((current) => {
+              const currentToken = copilotToken(current)
+              const currentMetadata = current?.type === "oauth" ? current.metadata : undefined
+              if (currentToken !== token || domain !== loginDomain(currentMetadata))
+                return Effect.succeed<Account>({ state: "unknown" })
+              return lookup(http, ctx.app, token, domain)
+            }),
+          ),
+          keep: () => false,
+        })
+        .pipe(Effect.orElseSucceed(() => ({ state: "unknown" as const })))
+      checked = { key: account, result }
+      return { token, metadata, result }
+    })
     const discovered = yield* ProviderRefresh.start({
       integrationID: "github-copilot",
       initial: {} as {
@@ -192,39 +229,19 @@ export const GithubCopilotPlugin = define({
         readonly token?: string
         readonly models?: CopilotModels.Snapshot
         readonly tiers?: readonly string[]
+        readonly problem?: string
         readonly connection?: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>
       },
       active: ctx.integration.connection.active("github-copilot"),
       reload: ctx.provider.reload(),
       load: Effect.fn("GithubCopilotPlugin.load")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, "github-copilot")
-        const token = copilotToken(credential)
-        if (!connection || !token) return { connection, value: {}, poll: false }
-        const metadata = credential?.type === "oauth" ? credential.metadata : undefined
-        const domain = loginDomain(metadata)
-        if (!domain) return { connection, value: {}, poll: false }
-        const account = accountKey(IntegrationConnection.key(connection), token, domain)
-        const result: Account =
-          credential?.type === "oauth" && expired(credential, clock.currentTimeMillisUnsafe())
-            ? { state: "expired" }
-            : yield* cache
-                .get({
-                  key: account,
-                  ...options,
-                  load: ctx.integration.connection.resolve(connection).pipe(
-                    Effect.flatMap((current) => {
-                      const currentToken = copilotToken(current)
-                      const currentMetadata = current?.type === "oauth" ? current.metadata : undefined
-                      if (currentToken !== token || domain !== loginDomain(currentMetadata))
-                        return Effect.succeed<Account>({ state: "unknown" })
-                      return lookup(http, ctx.app, token, domain)
-                    }),
-                  ),
-                  keep: () => false,
-                })
-                .pipe(Effect.orElseSucceed(() => ({ state: "unknown" as const })))
-        checked = { key: account, result }
-        if (accountProblem(result.state)) return { connection, value: {} }
+        if (!connection || !credential) return { connection, value: {}, poll: false }
+        const status = yield* checkAccount(connection, credential, options)
+        if (!status) return { connection, value: {}, poll: false }
+        const { token, metadata, result } = status
+        const problem = accountProblem(result.state)
+        if (problem) return { connection, value: { connection, problem } }
         const url = result.endpoint || copilotBaseURL(metadata)
         const headers = (yield* providers.get(Provider.ID.githubCopilot))?.headers ?? {}
         const key = modelsKey(connection, url, headers)
@@ -296,12 +313,27 @@ export const GithubCopilotPlugin = define({
       editor.method.update({
         ...oauth(ctx.app),
         describe: (id, value, active) => describeAccount(id, value, active, checked, clock.currentTimeMillisUnsafe()),
+        verify: Effect.fn("GithubCopilotPlugin.verify")(function* (id, value) {
+          const status = yield* checkAccount(
+            { type: "credential", id, label: "", method: "oauth" },
+            value,
+            { interval: SharedCache.interval },
+            true,
+          )
+          const problem = status && accountProblem(status.result.state)
+          if (problem) return yield* Effect.fail(new Error(problem))
+        }),
       })
     })
     yield* ctx.provider.transform((evt) => {
       const item = evt.get(Provider.ID.githubCopilot)
       if (!item) return
       const loaded = discovered.current
+      if (loaded.problem) {
+        // Confirmed rejection, expiry, or lack of chat access must not expose static fallback models.
+        evt.add({ info: item.provider, models: [], sourceConnection: loaded.connection })
+        return
+      }
       const url = loaded.baseURL ?? (typeof login.settings.baseURL === "string" ? login.settings.baseURL : baseURL())
       // Generate.image runs outside a session and skips the `http.request` hook, so image models carry the
       // same client and API-version headers directly; ModelResolver supplies the bearer token.

@@ -1,6 +1,7 @@
 import { App } from "@opencode/core/app"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
+import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Location } from "@opencode/core/location"
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
@@ -169,6 +170,155 @@ describe("GithubCopilotPlugin", () => {
       expect(JSON.stringify(connection)).not.toContain("hidden")
       expect(JSON.stringify(connection)).not.toContain("token")
       expect(requests).toEqual(["https://api.github.com/copilot_internal/user"])
+    }),
+  )
+
+  it.effect(
+    "preserves the configured model and blocks resolution without fallback on confirmed rejection, expiry, or denial",
+    () =>
+      Effect.gen(function* () {
+        const models = yield* Model.Service
+        const providers = yield* Provider.Service
+        const runner = yield* SessionRunnerModel.Service
+        const credentials = yield* Credential.Service
+        const sessionService = yield* Session.Service
+        const location = yield* Location.Service
+
+        // Seed static Copilot fallback model plus a second enabled provider to verify neither is substituted.
+        yield* providers.transform((draft) => {
+          draft.update(Provider.ID.githubCopilot, () => {})
+          draft.models.update(Provider.ID.githubCopilot, Model.ID.make("gemini-4-neon"), (model) => {
+            model.package = "@opencode/ai/providers/openai-compatible"
+            model.time.released = 2000
+          })
+          const other = Provider.ID.make("other-provider")
+          draft.update(other, (provider) => {
+            provider.activation = "enabled"
+          })
+          draft.models.update(other, Model.ID.make("fallback-model"), (model) => {
+            model.package = "@opencode/ai/providers/openai-compatible"
+            model.time.released = 3000
+          })
+        })
+        const assigned = Model.ID.make("gpt-5-mini")
+        yield* models.transform((draft) => {
+          draft.default.set(Provider.ID.githubCopilot, assigned)
+        })
+
+        let reply: () => Response = () => new Response("rejected", { status: 401 })
+        const requests: string[] = []
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            requests.push(request.url)
+            if (request.url.endsWith("/copilot_internal/user")) return HttpClientResponse.fromWeb(request, reply())
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                data: [
+                  {
+                    model_picker_enabled: true,
+                    id: "gpt-5-mini",
+                    name: "GPT-5 Mini",
+                    version: "gpt-5-mini",
+                    capabilities: {
+                      family: "gpt-5",
+                      limits: { max_output_tokens: 1, max_prompt_tokens: 1 },
+                      supports: { tool_calls: true },
+                    },
+                  },
+                ],
+              }),
+            )
+          }),
+        )
+
+        yield* connect({ apiEndpoint: "https://api.individual.githubcopilot.com" })
+        yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, http))
+        yield* advance(() => requests.length > 0)
+        yield* drain
+
+        // 1. Confirmed 401: zero Copilot models advertised, assigned model preserved, resolution fails closed.
+        expect((yield* models.available()).filter((m) => m.providerID === Provider.ID.githubCopilot)).toEqual([])
+        expect(yield* models.default()).toMatchObject({ providerID: Provider.ID.githubCopilot, id: assigned })
+        const session = yield* sessionService.create({ location: { directory: location.directory } })
+        const authErr = yield* runner
+          .resolve(session, models.available, { kind: "primary", agent: Agent.ID.make("build") })
+          .pipe(Effect.flip)
+        expect(authErr).toBeInstanceOf(Integration.AuthorizationError)
+        expect(authErr.message).toContain("GitHub rejected this Copilot login")
+        expect(yield* credentials.list(Integration.ID.make("github-copilot"))).toHaveLength(1)
+
+        // 2. Explicit denial (chat_enabled: false): fails closed with clear message.
+        reply = () => Response.json({ chat_enabled: false })
+        yield* TestClock.adjust("10 minutes")
+        yield* advance(() => requests.length > 1)
+        yield* drain
+        const deniedErr = yield* runner
+          .resolve(session, models.available, { kind: "primary", agent: Agent.ID.make("build") })
+          .pipe(Effect.flip)
+        expect(deniedErr).toBeInstanceOf(Integration.AuthorizationError)
+        expect(deniedErr.message).toContain("does not have Copilot chat access")
+
+        // 3. Matching model ID (already in catalog or explicitly requested) cannot override invalid auth.
+        const matchingSession = {
+          ...session,
+          model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make("gemini-4-neon") }),
+        }
+        const matchingErr = yield* runner
+          .resolve(matchingSession, models.available, { kind: "primary", agent: Agent.ID.make("build") })
+          .pipe(Effect.flip)
+        expect(matchingErr).toBeInstanceOf(Integration.AuthorizationError)
+
+        // 4. Inconclusive 403 stays distinct from confirmed rejection (no needs_auth).
+        reply = () => new Response("rate limited", { status: 403 })
+        yield* TestClock.adjust("10 minutes")
+        yield* advance(() => requests.length > 2)
+        yield* drain
+        const inconclusive = (yield* connections())[0]
+        expect(inconclusive).toMatchObject({ experimental: { copilot: { state: "unknown" } } })
+        expect(inconclusive?.status).toBeUndefined()
+
+        // 5. Recovery to 200 restores assigned model and succeeds.
+        reply = () =>
+          Response.json({ chat_enabled: true, endpoints: { api: "https://api.individual.githubcopilot.com" } })
+        yield* TestClock.adjust("10 minutes")
+        yield* advance(() => requests.some((url) => url.endsWith("/models")))
+        yield* drain
+        expect(yield* models.default()).toMatchObject({ providerID: Provider.ID.githubCopilot, id: assigned })
+        const ok = yield* runner.resolve(session, models.available, { kind: "primary", agent: Agent.ID.make("build") })
+        expect(ok.ref).toMatchObject({ providerID: Provider.ID.githubCopilot, id: assigned })
+      }),
+  )
+
+  it.effect("blocks expired Copilot login at resolution without contacting GitHub", () =>
+    Effect.gen(function* () {
+      const models = yield* Model.Service
+      const providers = yield* Provider.Service
+      const runner = yield* SessionRunnerModel.Service
+      const sessionService = yield* Session.Service
+      const location = yield* Location.Service
+      const requests: string[] = []
+      yield* TestClock.setTime(1000)
+      yield* providers.transform((draft) => {
+        draft.update(Provider.ID.githubCopilot, () => {})
+        draft.models.update(Provider.ID.githubCopilot, Model.ID.make("gpt-5-mini"), (model) => {
+          model.package = "@opencode/ai/providers/openai-compatible"
+        })
+      })
+      yield* connect(undefined, 1)
+      yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, copilotAPI(requests)))
+      yield* drain
+      const session = yield* sessionService.create({
+        location: { directory: location.directory },
+        model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make("gpt-5-mini") }),
+      })
+      const err = yield* runner
+        .resolve(session, models.available, { kind: "primary", agent: Agent.ID.make("build") })
+        .pipe(Effect.flip)
+      expect(err).toBeInstanceOf(Integration.AuthorizationError)
+      expect(err.message).toContain("expired")
+      expect(requests).toEqual([])
+      expect((yield* models.available()).filter((m) => m.providerID === Provider.ID.githubCopilot)).toEqual([])
     }),
   )
 

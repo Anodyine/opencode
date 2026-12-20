@@ -132,7 +132,8 @@ Use the domain to tell the sign-ins apart.
 
 - `accepted` means the account lookup succeeded. It does not establish a subscription plan.
 - `rejected` means GitHub returned HTTP 401, `expired` means the saved expiry has passed, and `no_access` means
-  GitHub explicitly denied chat access. Each sets `status.status` to `needs_auth` and leaves the saved login in place.
+  GitHub explicitly denied chat access. Each sets `status.status` to `needs_auth`, stops model and title requests
+  on that login without substituting another model or provider, and leaves the saved login in place.
 - `unchecked` means the account is inactive. `checking` means the lookup is still running when the command
   stops waiting. `unknown` means the lookup was inconclusive. None of these confirms a working login.
 

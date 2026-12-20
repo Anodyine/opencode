@@ -100,6 +100,8 @@ export interface OAuthImplementation {
     value: Credential.OAuth,
     active: boolean,
   ) => Pick<IntegrationConnection.CredentialInfo, "experimental" | "status">
+  /** Verifies that a stored login is still authorized for model requests. Fails only on confirmed problems. */
+  readonly verify?: (id: Credential.ID, value: Credential.OAuth) => Effect.Effect<void, unknown>
   readonly refresh?: (credential: Credential.OAuth) => Effect.Effect<Credential.OAuth, unknown>
   /** Signs the credential out remotely before it is removed; a failure is logged and removal continues. */
   readonly revoke?: (credential: Credential.OAuth) => Effect.Effect<void, unknown>
@@ -201,6 +203,8 @@ export type Editor = {
 export interface Interface extends State.Transformable<Editor> {
   /** Bind model work to the rotating grant used to construct it. */
   readonly admission: (input: Credential.AdmissionInput) => Effect.Effect<Credential.Admission | undefined>
+  /** Confirms the active login for `id` has no known fatal authentication or entitlement failure. */
+  readonly verify: (id: ID) => Effect.Effect<void, AuthorizationError>
   /** Revision of integration definitions; credential values remain owned by Credential. */
   readonly revision: () => number
   /** Registers a scoped transform over the integration registry. */
@@ -821,6 +825,17 @@ const layer = Layer.effect(
       admission: Effect.fnUntraced(function* (input: Credential.AdmissionInput) {
         if (implementationFor(input.integrationID, input.value.methodID)?.rotatingRefresh)
           return yield* credentials.admission(input)
+      }),
+      verify: Effect.fn("Integration.verify")(function* (id) {
+        const entry = state.get().integrations.get(id)
+        const saved = yield* savedFor(id, entry)
+        const connection = resolveConnections(entry, saved.own, saved.shared, false)[0]
+        if (connection?.type !== "credential") return
+        const credential = yield* credentials.get(connection.id)
+        if (!credential || credential.value.type !== "oauth") return
+        const check = implementationFor(credential.integrationID, credential.value.methodID)?.verify
+        if (!check) return
+        yield* authorize(check(credential.id, credential.value))
       }),
       get: Effect.fn("Integration.get")(function* (id) {
         const entry = state.get().integrations.get(id)

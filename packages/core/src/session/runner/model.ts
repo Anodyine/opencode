@@ -8,6 +8,7 @@ import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Agent } from "../../agent.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
+import { Model as ModelService } from "../../model.js"
 import { ModelResolver } from "../../model-resolver.js"
 import { PluginHooks } from "../../plugin/hooks.js"
 import { Provider } from "../../provider.js"
@@ -92,6 +93,18 @@ const layer = Layer.effect(
     const store = yield* SessionStore.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
+    const integrations = yield* Integration.Service
+    const catalog = yield* ModelService.Service
+    const unavailable = (ref: Model.Ref) =>
+      Effect.gen(function* () {
+        // A provider whose login failed or uses an identity may expose no models; surface its auth failure first.
+        const provider = yield* providers.get(ref.providerID)
+        const named = provider?.experimental?.identity
+        if (named !== undefined)
+          yield* identities.token(named).pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
+        yield* integrations.verify(provider?.integrationID ?? Integration.ID.make(ref.providerID))
+        return yield* new ModelUnavailableError({ providerID: ref.providerID, modelID: ref.id })
+      })
     // Location plugins populate and filter the catalog asynchronously during layer startup.
     const select = Effect.fn("SessionRunnerModel.select")(function* (
       session: SessionSchema.Info,
@@ -104,11 +117,7 @@ const layer = Layer.effect(
       if (session.model) {
         const info = yield* find(session.model)
         if (info) return { info, variant: session.model.variant }
-        // A provider that uses an identity has no models while it is signed out, so it asks for the sign-in, as chat does.
-        const named = (yield* providers.get(session.model.providerID))?.experimental?.identity
-        if (named !== undefined)
-          yield* identities.token(named).pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
-        return yield* new ModelUnavailableError({ providerID: session.model.providerID, modelID: session.model.id })
+        return yield* unavailable(session.model)
       }
       const agent = (yield* agents.select(session.agent)).info?.model
       const preferred = agent && (yield* find(agent))
@@ -118,6 +127,14 @@ const layer = Layer.effect(
       const ran = yield* store.lastModel(session.id)
       const previous = ran && (yield* find(ran))
       if (previous) return { info: previous, variant: ran.variant }
+      if (ran && (yield* providers.available()).some((provider) => provider.id === ran.providerID))
+        return yield* unavailable(ran)
+      const configured = yield* catalog.default()
+      if (configured) {
+        const info = yield* find(Model.Ref.make({ providerID: configured.providerID, id: configured.id }))
+        if (info) return { info, variant: undefined }
+        return yield* unavailable(Model.Ref.make({ providerID: configured.providerID, id: configured.id }))
+      }
       const info = yield* resolver.fallback()
       if (info) return { info, variant: undefined }
       return yield* new ModelNotSelectedError({ sessionID: session.id })
@@ -151,5 +168,14 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Agent.node, PluginHooks.node, SessionStore.node, Provider.node, Identity.node],
+  deps: [
+    ModelResolver.node,
+    Agent.node,
+    PluginHooks.node,
+    SessionStore.node,
+    Provider.node,
+    Identity.node,
+    Integration.node,
+    ModelService.node,
+  ],
 })

@@ -364,8 +364,15 @@ const layer = Layer.effect(
             selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))
           return model?.enabled ? model : undefined
         }
-        const configured = enabled(value.data.defaultModel)
-        if (configured) return configured
+        const configured = value.data.defaultModel
+        if (configured) {
+          const match = enabled(configured)
+          if (match) return match
+          // When the configured model's provider reports a confirmed auth problem (`needs_auth`),
+          // preserve the configured model instead of substituting another model or provider.
+          if (input?.needsAuth.has(configured.providerID))
+            return Info.default(configured.providerID, configured.modelID)
+        }
         // Without a configured default, follow the last unarchived top-level Session, across all projects.
         const recent = yield* db
           .select({ model: SessionTable.model })
@@ -405,11 +412,7 @@ export const node = makeLocationNode({
 
 // Signed out, only free OpenCode models are enabled. Clients default to the first available model, so keep
 // these free models ahead of each new free launch instead of letting release order pick the default.
-const PREFERRED_FREE = [
-  "big-pickle",
-  "deepseek-v4.1-flash-free",
-  "muse-spark-1.3-contributor-free",
-]
+const PREFERRED_FREE = ["big-pickle", "deepseek-v4.1-flash-free", "muse-spark-1.3-contributor-free"]
 
 function preferFree(models: Info[]) {
   const freeOnly = models.every(

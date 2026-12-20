@@ -162,8 +162,12 @@ const read = Effect.fnUntraced(function* (client: OpenCodeClient, cwd: string) {
   ).pipe(Effect.mapError((cause) => new ACPError.CatalogLoadError({ cause })))
   const models = modelResult.data.filter((model) => model.enabled)
   const preferred = defaultResult.data
-  // The parallel default read can name a model missing from this list.
-  const defaultModel = preferred ? findModel(models, preferred) : models[0]
+  // The parallel default read can name a model missing from this list while discovery is still in flight.
+  // When that provider exposes no models (for example after confirmed auth failure), preserve the configured choice.
+  const defaultModel = preferred
+    ? (findModel(models, preferred) ??
+      (models.some((model) => model.providerID === preferred.providerID) ? undefined : preferred))
+    : models[0]
   if (!defaultModel) return yield* new ACPError.CatalogNotReadyError({ reason: "models" })
   const agents = agentResult.data.filter((agent) => agent.mode !== "subagent" && !agent.hidden)
   // Core lists its resolved default agent first, the same one a new session runs.

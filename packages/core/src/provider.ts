@@ -182,6 +182,8 @@ export interface Snapshot {
   readonly records: ReadonlyMap<ID, Definition>
   readonly available: readonly Definition[]
   readonly providers: readonly Info[]
+  /** Providers whose active connection currently reports a confirmed authentication problem (`needs_auth`). */
+  readonly needsAuth: ReadonlySet<ID>
 }
 
 export interface Interface extends State.Transformable<Editor> {
@@ -346,17 +348,31 @@ const layer = Layer.effect(
               : undefined
           return name ? { ...record.provider, name } : record.provider
         })
+        const needsAuth = new Set<ID>(
+          available
+            .filter((record) => {
+              const integration = byID.get(record.provider.integrationID ?? Integration.ID.make(record.provider.id))
+              const connection = integration?.connections[0]
+              return (
+                connection?.status?.status === "needs_auth" ||
+                (connection?.type === "credential" && connection.experimental?.copilot?.state === "checking")
+              )
+            })
+            .map((record) => record.provider.id),
+        )
         // A credential change that leaves the same definitions available is not a catalog change.
         if (
           cached?.records === records &&
           cached.value.available.length === available.length &&
+          cached.value.needsAuth.size === needsAuth.size &&
+          Array.from(needsAuth).every((id) => cached?.value.needsAuth.has(id)) &&
           cached.value.available.every(
             (record, index) =>
               record === available[index] && cached?.value.providers[index]?.name === providers[index]?.name,
           )
         )
           return cached.value
-        const value = freeze({ records, available, providers }, true)
+        const value = freeze({ records, available, providers, needsAuth }, true)
         cached = { records, value }
         return value
       }

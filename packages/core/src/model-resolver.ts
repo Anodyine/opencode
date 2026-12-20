@@ -626,6 +626,7 @@ export const layer = Layer.effect(
       const integrationID = provider?.integrationID ?? Integration.ID.make(selected.providerID)
       const connection = token === undefined ? yield* integrations.connection.active(integrationID) : undefined
       const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
+      if (connection?.type === "credential" && credential?.type === "oauth") yield* integrations.verify(integrationID)
       const selectedVariant = yield* withVariant(selected, variant)
       const headers = yield* authorized(identities.headers(selectedVariant.headers))
       const settings = Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings))
@@ -719,6 +720,7 @@ export const layer = Layer.effect(
     const fallback = Effect.fn("ModelResolver.fallback")(function* () {
       const model = yield* models.default()
       if (model && hasPackage(model)) return model
+      if (model) return undefined
       return (yield* models.available()).find((model) => hasPackage(model) && Model.supportsText(model))
     })
     return Service.of({

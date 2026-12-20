@@ -127,4 +127,32 @@ describe("acp catalog and config options over the wire", () => {
     )
     expect(currentValue(selected, "model")).toBe("test/second-model")
   })
+
+  test("preserves a configured default model when its provider exposes no enabled models", async () => {
+    const preserved = {
+      ...secondModel,
+      providerID: "github-copilot",
+      id: "gpt-5-mini",
+      variants: [],
+    }
+    await using acp = await startWire({
+      fetch: (request) => {
+        if (request.path !== "/api/model/default") return undefined
+        const directory = request.query["location[directory]"] ?? "/workspace"
+        return Response.json({
+          location: { directory, project: { id: "global", directory } },
+          data: preserved,
+        })
+      },
+    })
+    acp.server.catalog.models.splice(0, acp.server.catalog.models.length, {
+      ...secondModel,
+      providerID: "other-provider",
+      id: "fallback-model",
+    })
+    await acp.initialize()
+
+    const session = await acp.newSession()
+    expect(currentValue(session, "model")).toBe("github-copilot/gpt-5-mini")
+  })
 })
