@@ -219,6 +219,7 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
           }),
         }
       }),
+    rotatingRefresh: true,
     refresh: (value) =>
       refresh(value, app).pipe(
         Effect.tapError((error) =>
@@ -266,6 +267,7 @@ export const ChatGPTPlugin = define({
             yield* ctx.storage.set(modelCacheKey(metadata.clientID), metadata.models)
           const { models: _, ...rest } = value.metadata ?? {}
           yield* credentials.update(entry.id, {
+            ifCurrent: value,
             value: Credential.OAuth.make({ ...value, methodID, metadata: rest }),
           })
         })

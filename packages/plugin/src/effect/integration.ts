@@ -72,6 +72,8 @@ export type IntegrationOAuthMethodRegistration = {
   readonly integrationID: string
   readonly method: IntegrationOAuthMethod
   readonly authorize: (answer: Form.Answer) => Effect.Effect<IntegrationOAuthAuthorization, unknown, Scope.Scope>
+  /** Set for single-use refresh tokens. An interrupted exchange then requires a new sign-in. */
+  readonly rotatingRefresh?: boolean
   readonly refresh?: (credential: Credential.OAuth) => Effect.Effect<Credential.OAuth, unknown>
   /** Signs the credential out remotely before it is removed. A failure is logged and the credential is still removed. */
   readonly revoke?: (credential: Credential.OAuth) => Effect.Effect<void, unknown>

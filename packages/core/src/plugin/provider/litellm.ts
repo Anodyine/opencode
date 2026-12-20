@@ -174,6 +174,7 @@ export const LiteLLMPlugin = define({
               gatewayURL(answer.baseURL, versionPath) ??
               gatewayURL(baseURLEnv.map((name) => process.env[name]).find(Boolean), versionPath),
           ),
+        rotatingRefresh: true,
         refresh: (value) => renew(client, ctx.app, value),
         revoke: (value) => revoke(client, ctx.app, value),
         // Reads like `maria@acme.dev · Platform`: who signed in and the team the consent page attributed it to.

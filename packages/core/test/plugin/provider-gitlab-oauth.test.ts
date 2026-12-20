@@ -304,6 +304,22 @@ describe("GitLabPlugin OAuth", () => {
     ),
   )
 
+  it.effect("does not replay a GitLab refresh after an unreadable token response", () =>
+    Effect.gen(function* () {
+      const test = yield* fixture()
+      test.replies.push(new Response("{"), renewal())
+      const saved = yield* test.credentials.create({
+        integrationID,
+        value: expired({ instanceUrl: "https://gitlab.com", clientID: bundledClientID }),
+      })
+      const resolve = test.integrations.connection.resolve(connectionOf(saved))
+      yield* resolve.pipe(Effect.flip)
+      const error = yield* resolve.pipe(Effect.flip)
+      expect(error.message).toContain("Sign in again")
+      expect(yield* tokenRequests(test.requests)).toHaveLength(1)
+    }),
+  )
+
   it.effect("reports a revoked refresh token with a sign-in-again hint instead of authorization-code hints", () =>
     Effect.gen(function* () {
       const test = yield* fixture()
