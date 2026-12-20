@@ -389,7 +389,7 @@ describe("search tools", () => {
     ),
   )
 
-  it.live("globs through an in-location external symlink without external approval", () =>
+  it.live("approves the resolved external directory before globbing", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => Promise.all([tmpdir(), tmpdir()])),
       ([active, outside]) => {
@@ -409,10 +409,11 @@ describe("search tools", () => {
           Effect.tap((result) =>
             Effect.sync(() => {
               expect(result.status).toBe("completed")
-              expect(assertions.map((input) => input.action)).toEqual(["glob"])
+              expect(assertions.map((input) => input.action)).toEqual(["external_directory", "glob"])
+              expect(assertions[0].resources).toEqual([path.join(outside.path, "*")])
               expect(result).toMatchObject({
-                output: [{ path: path.join("linked", "outside.txt"), type: "file" }],
-                content: [{ type: "text", text: path.join(active.path, "linked", "outside.txt") }],
+                output: [{ path: path.relative(active.path, path.join(outside.path, "outside.txt")), type: "file" }],
+                content: [{ type: "text", text: path.join(outside.path, "outside.txt") }],
               })
             }),
           ),

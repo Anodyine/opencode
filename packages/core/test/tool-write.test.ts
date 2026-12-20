@@ -260,7 +260,35 @@ describe("WriteTool", () => {
     }),
   )
 
-  it.live("writes an external symlink target with only its in-location permission", () =>
+  it.live("denial leaves a linked external file untouched, including for a new descendant", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => Promise.all([tmpdir(), tmpdir()])),
+      ([active, outside]) =>
+        Effect.gen(function* () {
+          const link = path.join(active.path, "linked")
+          const file = path.join(outside.path, "existing")
+          yield* Effect.promise(async () => {
+            await fs.writeFile(file, "unchanged")
+            await fs.symlink(outside.path, link, process.platform === "win32" ? "junction" : "dir")
+          })
+          const fixture = makeWriteFixture()
+          fixture.denyAction = "external_directory"
+          for (const name of ["existing", "new/file"]) {
+            const result = yield* withTool(active.path, fixture, (registry) =>
+              executeTool(registry, call({ path: path.join("linked", name), content: "blocked" })),
+            )
+            expect(result).toMatchObject({ status: "error", error: { type: "permission.rejected" } })
+          }
+          expect(fixture.writes).toEqual([])
+          expect(yield* Effect.promise(() => fs.readFile(file, "utf8"))).toBe("unchanged")
+          expect(yield* Effect.promise(() => fs.readdir(outside.path))).toEqual(["existing"])
+        }),
+      ([active, outside]) =>
+        Effect.promise(() => Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()])),
+    ),
+  )
+
+  it.live("checks the external target and the link before write", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => Promise.all([tmpdir(), tmpdir()])),
       ([active, outside]) => {
@@ -280,8 +308,8 @@ describe("WriteTool", () => {
           Effect.andThen((result) =>
             Effect.sync(() => {
               expect(result.status).toBe("completed")
-              expect(fixture.assertions.map((input) => input.action)).toEqual(["edit"])
-              expect(fixture.assertions[0]?.resources).toEqual(["link.txt"])
+              expect(fixture.assertions.map((input) => input.action)).toEqual(["external_directory", "edit"])
+              expect(fixture.assertions[1]?.resources).toEqual([target, "link.txt"])
             }),
           ),
           Effect.andThen(Effect.promise(() => fs.readFile(target, "utf8"))),

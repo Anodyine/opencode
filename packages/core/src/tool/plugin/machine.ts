@@ -73,7 +73,7 @@ export const Plugin = {
         yield* access.authorizeExternal([source, target], context)
         yield* permission.assert({
           action: "read",
-          resources: [source.resource],
+          resources: FileAccess.resources(source),
           save: [FileAccess.always(source)],
           ...Permission.invocation(context),
         })
@@ -95,7 +95,7 @@ export const Plugin = {
             { machine: source.machine, path: source.absolute },
             { machine: target.machine, path: target.absolute },
           )
-          if (move) yield* source.environment.files.remove(source.absolute)
+          if (move) yield* source.environment.files.remove(FileAccess.entry(source))
           return result
         }
         yield* relayCopy(source, target, move)
@@ -144,7 +144,7 @@ export const Plugin = {
         if (target.environment.files.writeStream) {
           const write = policy.gateWrite(target.environment.files.writeStream(target.absolute, chunks))
           yield* sourceStream ? policy.gateRead(write) : write
-          if (move) yield* source.environment.files.remove(source.absolute)
+          if (move) yield* source.environment.files.remove(FileAccess.entry(source))
           return
         }
         const temporary = target.environment.path.join(directory, `.opencode-copy-${randomUUID()}.tmp`)
@@ -184,7 +184,7 @@ export const Plugin = {
               : Effect.void,
           ),
         )
-        if (move) yield* source.environment.files.remove(source.absolute)
+        if (move) yield* source.environment.files.remove(FileAccess.entry(source))
       })
 
     // Registered even with no machines, so adding the first one mid-session leaves the tool catalog as it was.

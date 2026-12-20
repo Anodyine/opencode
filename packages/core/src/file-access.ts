@@ -30,7 +30,7 @@ export type ResolveInput = typeof ResolveInput.Type
 
 export interface ExternalDirectoryAuthorization {
   readonly action: "external_directory"
-  /** Lexical directory used as the external approval boundary. */
+  /** Directory used as the external approval boundary. */
   readonly directory: AbsolutePath
   readonly resource: string
   readonly save?: string
@@ -41,6 +41,8 @@ export interface Target {
   /** Location-relative for internal paths, absolute for external paths. */
   readonly resource: string
   readonly externalDirectory?: ExternalDirectoryAuthorization
+  /** Keep the original resource for deny rules and the directory entry for unlink operations. */
+  readonly alias?: Pick<Target, "absolute" | "resource" | "externalDirectory">
   /** Where the target lives. Tools act on the target through this, not through a captured Environment. */
   readonly environment: Environment.Interface
   /** The machine the file is on, when it is not on this server. */
@@ -53,7 +55,9 @@ const hasSave = (
 
 export function externalDirectoryRequest(targets: readonly Target[]) {
   const external = Array.dedupeWith(
-    targets.flatMap((target) => (target.externalDirectory ? [target.externalDirectory] : [])),
+    targets
+      .flatMap((target) => [target.externalDirectory, target.alias?.externalDirectory])
+      .filter((item) => item !== undefined),
     (left, right) => left.resource === right.resource,
   )
   if (external.length === 0) return
@@ -70,6 +74,14 @@ export function externalDirectoryRequest(targets: readonly Target[]) {
  */
 export const key = (target: { readonly absolute: string; readonly environment: { readonly id: Environment.ID } }) =>
   `${target.environment.id.length}:${target.environment.id}:${target.absolute}`
+
+/** A move or delete acts on a final symlink, unlike a read or write through it. */
+export const entry = (target: Target) => target.alias?.absolute ?? target.absolute
+
+export const resources = (target: Target) =>
+  target.alias && target.alias.resource !== target.resource
+    ? [target.resource, target.alias.resource]
+    : [target.resource]
 
 /** The rule "always" saves for a file action: every file on the target's machine. */
 export const always = (target: Target) => (target.machine ? EnvironmentPath.format(target.machine, "*") : "*")
@@ -98,7 +110,7 @@ export interface Interface {
    * unknown machine.
    */
   readonly locate: (path: string, base?: Environment.Place) => Effect.Effect<Environment.Place, Environment.Failed>
-  /** Resolve a lexical path and its permission resources, without requesting approval. */
+  /** Resolve a path and its permission resources, without requesting approval. */
   readonly resolve: (input: ResolveInput) => Effect.Effect<Target, Environment.Failed>
   /** Approve external directories in one batch, preserving first-seen resource order. */
   readonly authorizeExternal: (
@@ -136,6 +148,29 @@ interface Placed {
 }
 
 const slash = (value: string) => value.replaceAll("\\", "/")
+
+// A new file has no realpath. Resolve its nearest existing ancestor before appending missing names.
+const canonical = Effect.fnUntraced(function* (environment: Environment.Interface, file: string) {
+  const realpath = environment.files.realpath
+  if (!environment.local || !realpath) return AbsolutePath.make(file)
+  const rules = environment.path
+  const missing: string[] = []
+  let candidate = file
+  while (true) {
+    const real = yield* realpath(candidate).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+    if (real !== undefined) return AbsolutePath.make(rules.join(real, ...missing.reverse()))
+    // A dangling link also reports NotFound. Treating it as a missing name would let a write follow it.
+    const entry = yield* environment.files
+      .stat(candidate)
+      .pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+    if (entry) return yield* new Environment.Failed({ path: file, cause: new Error("Cannot resolve existing path") })
+    const parent = rules.dirname(candidate)
+    if (parent === candidate)
+      return yield* new Environment.Failed({ path: file, cause: new Error("Cannot resolve filesystem root") })
+    missing.push(rules.basename(candidate))
+    candidate = parent
+  }
+})
 
 const layer = Layer.effect(
   Service,
@@ -245,7 +280,9 @@ const layer = Layer.effect(
       return (yield* place(text, base, enabled, yield* currentWorkingDirectory)).place
     })
 
-    const resolve = Effect.fn("FileAccess.resolve")(function* (input: ResolveInput) {
+    const resolve = Effect.fn("FileAccess.resolve")(function* (
+      input: ResolveInput,
+    ): Effect.fn.Return<Target, Environment.Failed> {
       const enabled = yield* flags.enabled("machines")
       const workingDirectory = yield* currentWorkingDirectory
       const located = yield* place(input.path, input.base, enabled, workingDirectory)
@@ -256,29 +293,47 @@ const layer = Layer.effect(
           FSUtil.contains(workingDirectory.absolute, located.place.absolute, workingDirectory.environment.path)
         return yield* machineTarget(located, input.kind, inside)
       }
+      const written = located.place.absolute
+      const same = workingDirectory.environment.id === environment.id
+      const base = same ? workingDirectory.absolute : location.directory
+      const worktree = environment.path.resolve(location.project.directory)
+      const absolute = yield* canonical(environment, written)
+      const root = yield* canonical(environment, worktree)
+      const cwd = worktree === base ? root : yield* canonical(environment, base)
+      const options = { same, enabled, kind: input.kind }
+      const target = yield* describe(absolute, cwd, root, options)
+      if (absolute === written && cwd === base && root === worktree) return target
+      const alias = yield* describe(written, base, worktree, options)
+      // Remove or rename the link itself, but never follow a mutable parent alias a second time.
+      const parent = yield* canonical(environment, environment.path.dirname(written))
+      const entry = AbsolutePath.make(environment.path.join(parent, environment.path.basename(written)))
+      return {
+        ...target,
+        alias: { absolute: entry, resource: alias.resource, externalDirectory: alias.externalDirectory },
+        externalDirectory: target.externalDirectory ?? alias.externalDirectory,
+      }
+    })
+
+    const describe = Effect.fnUntraced(function* (
+      absolute: AbsolutePath,
+      base: string,
+      worktree: string,
+      options: { same: boolean; enabled: boolean; kind?: Kind },
+    ): Effect.fn.Return<Target, Environment.Failed> {
       const rules = environment.path
       const format = (value: string) => (rules === path.win32 ? slash(value) : value)
-      const absolute = located.place.absolute
-      const worktree = rules.resolve(location.project.directory)
       // A path that is textually under a cwd on another machine is still this server's own.
-      const internal =
-        (located.place.environment.id === workingDirectory.environment.id &&
-          FSUtil.contains(workingDirectory.absolute, absolute, rules)) ||
+      if (
+        (options.same && FSUtil.contains(base, absolute, rules)) ||
         (worktree !== rules.parse(worktree).root && FSUtil.contains(worktree, absolute, rules))
-      if (internal) {
-        // The resource stays relative to the directory the path was written in; a cwd on another machine cannot name one.
-        const base =
-          located.place.environment.id === workingDirectory.environment.id
-            ? workingDirectory.absolute
-            : location.directory
+      ) {
         const relative = format(rules.relative(base, absolute) || ".")
         return {
           absolute,
-          // Keep local folders named like environment paths distinct from cross-environment resources; reserved prefixes
-          // (`local:`, `wrk_...:`) stay escaped even with `machines` off so saved rules never collide if it turns on.
-          resource: EnvironmentPath.local(relative, { reservedOnly: !enabled }),
+          // Escape local folders that resemble machine paths, even when only reserved prefixes are enabled.
+          resource: EnvironmentPath.local(relative, { reservedOnly: !options.enabled }),
           environment,
-        } satisfies Target
+        }
       }
       // Never wake a cold/lazy sandbox Location just to stat the approval boundary before permission is granted.
       const ready =
@@ -290,11 +345,11 @@ const layer = Layer.effect(
         externalDirectory: yield* externalBoundary({
           absolute,
           targetEnvironment: environment,
-          kind: input.kind,
+          kind: options.kind,
           ready,
         }),
         environment,
-      } satisfies Target
+      }
     })
 
     const externalBoundary = Effect.fnUntraced(function* (input: {
@@ -432,6 +487,7 @@ const layer = Layer.effect(
       const target = yield* resolve({ path: file, base, kind: options ? "file" : undefined })
       const sibling =
         options !== undefined &&
+        !target.alias &&
         target.environment.id === options.siblingOf.environment.id &&
         target.environment.path.dirname(target.absolute) ===
           options.siblingOf.environment.path.dirname(options.siblingOf.absolute)
@@ -440,7 +496,7 @@ const layer = Layer.effect(
       if (!sibling) yield* authorizeExternal([target], context)
       yield* permission.assert({
         action: "read",
-        resources: [target.resource],
+        resources: resources(target),
         save: [always(target)],
         ...Permission.invocation(context),
       })

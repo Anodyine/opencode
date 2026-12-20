@@ -11,6 +11,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
+import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
 import { Permission } from "../../permission.js"
@@ -352,7 +353,7 @@ export const Plugin = {
                 // The hint shows file contents, so only when reading this file is already allowed.
                 const readable = yield* permission.allows({
                   action: "read",
-                  resources: [target.resource],
+                  resources: FileAccess.resources(target),
                   save: ["*"],
                   ...Permission.invocation(context),
                 })

@@ -110,6 +110,24 @@ describe("FileAccess.authorizeRead", () => {
     })
   }
 
+  it.live("denies an external link before checking read access, including through another link", () => {
+    const requests: Permission.AssertInput[] = []
+    return Effect.gen(function* () {
+      if (process.platform === "win32") return
+      const access = yield* FileAccess.Service
+      const location = yield* Location.Service
+      const outside = yield* tmpdirScoped()
+      const file = path.join(outside.path, "file.txt")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(file, "private")
+        await fs.symlink(file, path.join(location.directory, "link"))
+        await fs.symlink("link", path.join(location.directory, "alias"))
+      })
+      expect(yield* access.authorizeRead("alias", invocation).pipe(Effect.flip)).toBeInstanceOf(Permission.BlockedError)
+      expect(requests).toMatchObject([{ action: "external_directory", resources: [path.join(outside.path, "*")] }])
+    }).pipe(provide(requests, "external_directory"))
+  })
+
   it.live("reuses a sibling's directory approval only for the supplied recovery call", () => {
     const requests: Permission.AssertInput[] = []
     return Effect.gen(function* () {

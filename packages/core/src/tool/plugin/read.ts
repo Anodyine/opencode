@@ -235,7 +235,7 @@ export const Plugin = {
       if (!(yield* Environment.exists(target.environment.files, target.absolute))) return []
       const readable = yield* permission.allows({
         action: "read",
-        resources: [target.resource],
+        resources: FileAccess.resources(target),
         save: ["*"],
         ...Permission.invocation(miss.context),
       })

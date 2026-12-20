@@ -429,7 +429,7 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
     yield* host.access.authorizeExternal([target], host.context)
     yield* host.permission.assert({
       action: "read",
-      resources: [target.resource],
+      resources: FileAccess.resources(target),
       save: [FileAccess.always(target)],
       metadata: { root: cwd },
       ...Permission.invocation(host.context),

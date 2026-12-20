@@ -144,6 +144,10 @@ For example, allow one skill and deny all other skills:
 
 ## Directories
 
+Local file tools check both the path you enter and its resolved destination. A symlink to an external directory
+requires the same directory approval as the destination, including when creating a new file below the link.
+OpenCode refuses a dangling symlink because it cannot verify the destination.
+
 A path outside both the active Location and its non-root project worktree is
 checked against `external_directory` before its `read` or `edit` rules. The
 default policy allows `external_directory`, so external paths are not prompted

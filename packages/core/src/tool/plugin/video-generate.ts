@@ -151,7 +151,7 @@ export const track = Effect.fnUntraced(function* (input: {
                 ))
               const request = {
                 action: "edit",
-                resources: [actual.resource],
+                resources: FileAccess.resources(actual),
                 ...Permission.invocation(auth.context),
               }
               yield* replaces
@@ -396,7 +396,7 @@ export const Plugin = {
                 yield* access.authorizeExternal([target, sibling], context)
                 yield* permission.assert({
                   action: "edit",
-                  resources: [target.resource],
+                  resources: FileAccess.resources(target),
                   save: [FileAccess.always(target)],
                   ...Permission.invocation(context),
                 })

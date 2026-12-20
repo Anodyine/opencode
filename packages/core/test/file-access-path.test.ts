@@ -118,7 +118,7 @@ describe("FileAccess.resolve", () => {
     ),
   )
 
-  it.live("resolves a prospective target below an external symlink lexically", () =>
+  it.live("requires external approval for a prospective file below a symlink", () =>
     withTempDir(({ path: directory }) =>
       Effect.gen(function* () {
         if (process.platform === "win32") return
@@ -127,10 +127,26 @@ describe("FileAccess.resolve", () => {
         const access = yield* FileAccess.Service
         const target = yield* access.resolve({ path: path.join("escape", "new.txt") })
         expect(target).toMatchObject({
-          absolute: path.join(directory, "escape", "new.txt"),
-          resource: "escape/new.txt",
+          absolute: path.join(outside.path, "new.txt"),
+          resource: path.join(outside.path, "new.txt").replaceAll("\\", "/"),
+          externalDirectory: { directory: outside.path },
         })
-        expect(target.externalDirectory).toBeUndefined()
+      }).pipe(provide(directory)),
+    ),
+  )
+
+  it.live("refuses a dangling symlink at the leaf or above a new file", () =>
+    withTempDir(({ path: directory }) =>
+      Effect.gen(function* () {
+        if (process.platform === "win32") return
+        const outside = yield* tmpdirScoped()
+        const access = yield* FileAccess.Service
+        yield* Effect.promise(() => fs.symlink(path.join(outside.path, "missing"), path.join(directory, "link")))
+        for (const file of ["link", "link/nested/new.txt"]) {
+          expect(yield* access.resolve({ path: file, kind: "file" }).pipe(Effect.flip)).toBeInstanceOf(
+            Environment.Failed,
+          )
+        }
       }).pipe(provide(directory)),
     ),
   )
@@ -146,8 +162,9 @@ describe("FileAccess.resolve", () => {
 
         const access = yield* FileAccess.Service
         expect(yield* access.resolve({ path: "linked/new.txt" })).toMatchObject({
-          absolute: path.join(directory, "linked", "new.txt"),
-          resource: "linked/new.txt",
+          absolute: path.join(directory, "actual", "new.txt"),
+          resource: "actual/new.txt",
+          alias: { resource: "linked/new.txt" },
         })
       }).pipe(provide(directory)),
     ),

@@ -727,7 +727,7 @@ describe("ShellTool scanner permissions", () => {
       }),
     ))
 
-  test("a numeric symlink operand still reaches outside without an external-directory prompt", () =>
+  test("denies a numeric directory symlink when its destination is external", () =>
     withScanner((registry, fixture) =>
       Effect.gen(function* () {
         yield* Effect.promise(() => fs.symlink(fixture.outside, path.join(fixture.active, "123")))
@@ -751,12 +751,11 @@ describe("ShellTool scanner permissions", () => {
         expect(result.exit).toMatchObject({
           _tag: "Success",
           value: {
-            status: "completed",
-            metadata: { exit: 0 },
-            content: [{ type: "text", text: `${fixture.outside}\n` }],
+            status: "error",
+            error: { message: expect.stringContaining("Permission denied: external_directory") },
           },
         })
-        expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("reached")
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
       }),
     ))
 

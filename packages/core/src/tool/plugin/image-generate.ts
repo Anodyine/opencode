@@ -329,7 +329,7 @@ export const Plugin = {
                 yield* access.authorizeExternal([target, stemProbe], context)
                 yield* permission.assert({
                   action: "edit",
-                  resources: [target.resource],
+                  resources: FileAccess.resources(target),
                   save: [FileAccess.always(target)],
                   ...Permission.invocation(context),
                 })
@@ -396,7 +396,7 @@ export const Plugin = {
                           ))
                         const request = {
                           action: "edit",
-                          resources: [actual.resource],
+                          resources: FileAccess.resources(actual),
                           ...Permission.invocation(context),
                         }
                         yield* replaces

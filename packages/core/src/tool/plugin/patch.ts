@@ -200,7 +200,7 @@ export const Plugin = {
               ])
               yield* permission.assert({
                 action: "edit",
-                resources: [...new Set(targets.map((target) => target.resource))],
+                resources: [...new Set(targets.flatMap(FileAccess.resources))],
                 save: [...new Set(targets.map(FileAccess.always))],
                 metadata: {
                   filepath: targets.map((target) => target.resource).join(", "),
@@ -224,7 +224,7 @@ export const Plugin = {
                       moveTarget !== undefined &&
                       moveTarget.environment.id === change.target.environment.id &&
                       moveTarget.absolute.toLowerCase() === change.target.absolute.toLowerCase() &&
-                      (yield* change.target.environment.files.stat(change.target.absolute).pipe(
+                      (yield* change.target.environment.files.stat(FileAccess.entry(change.target)).pipe(
                         Effect.map((info) => info.type === "file"),
                         Effect.orElseSucceed(() => false),
                       )) &&
@@ -234,7 +234,7 @@ export const Plugin = {
                       ))
                     if (change.type === "delete")
                       yield* change.target.environment.files
-                        .remove(change.target.absolute)
+                        .remove(FileAccess.entry(change.target))
                         .pipe(Effect.mapError((error) => fail(`Failed to delete ${change.target.resource}`, error)))
                     if (change.type !== "delete") {
                       const written = recased ? change.target : target
@@ -244,11 +244,11 @@ export const Plugin = {
                     }
                     if (moveTarget && recased)
                       yield* change.target.environment.files
-                        .move(change.target.absolute, moveTarget.absolute)
+                        .move(FileAccess.entry(change.target), FileAccess.entry(moveTarget))
                         .pipe(Effect.mapError((error) => fail(`Failed to rename ${change.target.resource}`, error)))
                     if (moveTarget && !recased)
                       yield* change.target.environment.files
-                        .remove(change.target.absolute)
+                        .remove(FileAccess.entry(change.target))
                         .pipe(
                           Effect.mapError((error) =>
                             fail(`Wrote ${moveTarget.resource} but failed to remove ${change.target.resource}`, error),

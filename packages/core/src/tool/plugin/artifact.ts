@@ -122,7 +122,7 @@ export const Plugin = {
       const authorize = (targets: readonly FileAccess.Target[]) =>
         permission.assert({
           action: "read",
-          resources: targets.map((target) => target.resource),
+          resources: targets.flatMap(FileAccess.resources),
           save: [FileAccess.always(folder)],
           ...Permission.invocation(context),
         })
