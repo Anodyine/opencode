@@ -41,16 +41,10 @@ const it = testEffect(
 
 for (const fixture of [
   { finish: "stop", lastStep: false },
-  { finish: "stop", lastStep: false, suspended: "response" },
-  { finish: "stop", lastStep: false, suspended: "settlement" },
   { finish: "content-filter", lastStep: false },
   { finish: "stop", lastStep: true },
 ] as const) {
-  const suspended = "suspended" in fixture ? fixture.suspended : undefined
-  const name = suspended
-    ? `stops continuation when the login changes at ${suspended}`
-    : `settles ${fixture.finish} on ${fixture.lastStep ? "last" : "regular"} step`
-  it.effect(name, () =>
+  it.effect(`settles ${fixture.finish} on ${fixture.lastStep ? "last" : "regular"} step`, () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
       const llm = yield* TestLLM.Test
@@ -61,7 +55,6 @@ for (const fixture of [
       const files = [RelativePath.make("changed.ts")]
       let captures = 0
       let executions = 0
-      let checks = 0
       const steps = yield* SessionStep.make.pipe(
         Effect.provide(
           Layer.mock(Snapshot.Service)({
@@ -121,17 +114,7 @@ for (const fixture of [
           sessionID,
           assistantMessageID,
           agent: Agent.defaultID,
-          model: suspended
-            ? {
-                ...model,
-                admission: {
-                  check: Effect.suspend(() =>
-                    suspended === "response" || ++checks > 2 ? Effect.fail(new Error("renewal suspended")) : Effect.void,
-                  ),
-                  enter: Effect.die("must not dispatch"),
-                },
-              }
-            : model,
+          model,
           prepared: {
             retry: () => Effect.void,
             request: ai.request({ model: model.model, prompt: "Run one tool" }),
@@ -150,17 +133,14 @@ for (const fixture of [
           recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
-      if (suspended) {
-        expect(Exit.isFailure(result)).toBe(true)
-        expect(String(result)).toContain("renewal suspended")
-        expect(executions).toBe(suspended === "response" ? 0 : 1)
-        return
-      }
       expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")
       expect(executions).toBe(fixture.lastStep ? 0 : 1)
       if (Exit.isSuccess(result))
         expect(result.value).toEqual(
-          SessionStep.Outcome.Completed({ needsContinuation: !fixture.lastStep, cache: { started: 0, ttl: undefined } }),
+          SessionStep.Outcome.Completed({
+            needsContinuation: !fixture.lastStep,
+            cache: { started: 0, ttl: undefined },
+          }),
         )
       expect(yield* llm.requests()).toHaveLength(1)
       expect(captures).toBe(2)
@@ -930,7 +910,6 @@ for (const finish of ["stop", "content-filter"] as const) {
         expect((message?.data as { cost?: number } | undefined)?.cost).toBeCloseTo(0.01884, 10)
       }),
   )
-
 }
 
 it.effect("returns Outcome.EmptyResponse for a stop response without visible text or tool calls", () =>
@@ -1018,5 +997,191 @@ it.effect("returns Outcome.EmptyResponse for a stop response without visible tex
         ),
       ),
     ).toMatchObject({ _tag: "Completed", needsContinuation: false })
+  }),
+)
+
+it.live("stops tool execution and continuations when rotating login admission is revoked", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(Snapshot.ID.make("snap")),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      languageModel({
+        id: "test-model",
+        provider: "test",
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+
+    // 1. Revoked before tool-call arrives: never executes the tool.
+    let executions = 0
+    yield* llm.push(TestLLM.stop(StreamEvent.toolCall({ id: "call-1", name: "test", input: {} })))
+    const atResponse = yield* steps
+      .attempt({
+        isLocationClosed: () => false,
+        sessionID,
+        assistantMessageID: SessionMessage.ID.create(),
+        agent: Agent.defaultID,
+        model: {
+          ...model,
+          admission: { check: Effect.fail(new Error("renewal suspended")), enter: Effect.die("unused") },
+        },
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Run" }),
+          options: {},
+          executeTool: () =>
+            Effect.sync(() => {
+              executions++
+              return { content: [{ type: "text", text: "ok" }] }
+            }),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
+      })
+      .pipe(Effect.exit)
+    expect(Exit.isFailure(atResponse)).toBe(true)
+    expect(String(atResponse)).toContain("renewal suspended")
+    expect(executions).toBe(0)
+
+    // 2. Revoked after tool runs, before settlement: stops continuation.
+    let revoked = false
+    yield* llm.push(TestLLM.stop(StreamEvent.toolCall({ id: "call-2", name: "test", input: {} })))
+    const atSettlement = yield* steps
+      .attempt({
+        isLocationClosed: () => false,
+        sessionID,
+        assistantMessageID: SessionMessage.ID.create(),
+        agent: Agent.defaultID,
+        model: {
+          ...model,
+          admission: {
+            check: Effect.suspend(() => (revoked ? Effect.fail(new Error("renewal suspended")) : Effect.void)),
+            enter: Effect.die("unused"),
+          },
+        },
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Run" }),
+          options: {},
+          executeTool: () =>
+            Effect.sync(() => {
+              executions++
+              revoked = true
+              return { content: [{ type: "text", text: "ok" }] }
+            }),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
+      })
+      .pipe(Effect.exit)
+    expect(Exit.isFailure(atSettlement)).toBe(true)
+    expect(String(atSettlement)).toContain("renewal suspended")
+    expect(executions).toBe(1)
+
+    // 3. Revoked during Location-close permission cancellation: fails instead of handing off.
+    revoked = false
+    yield* llm.push(TestLLM.stop(StreamEvent.toolCall({ id: "call-3", name: "test", input: {} })))
+    const atReload = yield* steps
+      .attempt({
+        isLocationClosed: () => true,
+        sessionID,
+        assistantMessageID: SessionMessage.ID.create(),
+        agent: Agent.defaultID,
+        model: {
+          ...model,
+          admission: {
+            check: Effect.suspend(() => (revoked ? Effect.fail(new Error("renewal suspended")) : Effect.void)),
+            enter: Effect.die("unused"),
+          },
+        },
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Run" }),
+          options: {},
+          executeTool: () =>
+            Effect.suspend(() => {
+              revoked = true
+              return Effect.fail(new Permission.CancelledError())
+            }),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
+      })
+      .pipe(Effect.exit)
+    expect(Exit.isFailure(atReload)).toBe(true)
+    expect(String(atReload)).toContain("renewal suspended")
+
+    // 4. Revoked mid-stream after a tool fiber started: interrupts the pending tool instead of waiting forever.
+    let checks = 0
+    let interrupted = false
+    const toolStarted = yield* Deferred.make<void>()
+    yield* llm.push(TestLLM.stop(StreamEvent.toolCall({ id: "call-4", name: "test", input: {} })))
+    const midStream = yield* steps
+      .attempt({
+        isLocationClosed: () => false,
+        sessionID,
+        assistantMessageID: SessionMessage.ID.create(),
+        agent: Agent.defaultID,
+        model: {
+          ...model,
+          admission: {
+            check: Effect.gen(function* () {
+              if (++checks <= 1) return
+              yield* Deferred.await(toolStarted)
+              return yield* Effect.fail(new Error("renewal suspended"))
+            }),
+            enter: Effect.die("unused"),
+          },
+        },
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Run" }),
+          options: {},
+          executeTool: () =>
+            Deferred.succeed(toolStarted, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Effect.sync(() => (interrupted = true))),
+            ),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
+      })
+      .pipe(Effect.exit, Effect.timeoutOption(Duration.seconds(1)))
+    expect(Option.isSome(midStream)).toBe(true)
+    if (Option.isSome(midStream)) {
+      expect(Exit.isFailure(midStream.value)).toBe(true)
+      expect(String(midStream.value)).toContain("renewal suspended")
+    }
+    expect(interrupted).toBe(true)
   }),
 )

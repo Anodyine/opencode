@@ -174,9 +174,9 @@ const layer = Layer.effect(
         )
 
     const lockKey = (id: ID) => `credential-refresh:${id}`
-    const gate = (id: ID) =>
+    const gate = (id: ID, mode: "shared" | "exclusive") =>
       database.credentials
-        ? Database.credentialGate(database.credentials.locks, Hash.sha256(id))
+        ? Database.credentialGate(database.credentials.locks, Hash.sha256(id), mode)
         : flock.acquire(lockKey(id))
     const lock = (id: ID, operation: Effect.Effect<OAuth | undefined, unknown>) =>
       Effect.uninterruptibleMask((restore) =>
@@ -228,21 +228,21 @@ const layer = Layer.effect(
     })
 
     const service: Interface = Service.of({
-      admission: Effect.fnUntraced(function* ({ integrationID, id, value }: AdmissionInput) {
+      admission: Effect.fnUntraced(function* (input: AdmissionInput) {
         // The ID alone survives a successful rotation. An old response must never inherit the replacement grant.
-        const generation = Hash.sha256(value.refresh)
+        const generation = Hash.sha256(input.value.refresh)
         const check = Effect.gen(function* () {
           const row = yield* db
             .select()
             .from(CredentialTable)
-            .where(eq(CredentialTable.integration_id, integrationID))
+            .where(eq(CredentialTable.integration_id, input.integrationID))
             .orderBy(...activeOrder)
             .get()
             .pipe(Effect.orDie)
           const active = row && stored(row)
           if (active?.refreshPending) return yield* Effect.fail(new RefreshInterrupted())
           if (
-            active?.id !== id ||
+            active?.id !== input.id ||
             active.value.type !== "oauth" ||
             !active.value.refresh ||
             Hash.sha256(active.value.refresh) !== generation
@@ -250,7 +250,7 @@ const layer = Layer.effect(
             return yield* Effect.fail(new Error("The login changed during this turn. Start a new turn."))
         })
         // A stale caller can refuse immediately. Check again after acquisition in case a renewal won the race.
-        const enter = check.pipe(Effect.andThen(gate(id)), Effect.andThen(check))
+        const enter = check.pipe(Effect.andThen(gate(input.id, "shared")), Effect.andThen(check))
         return { check, enter }
       }),
       refresh: Effect.fn("Credential.refresh")((id, input) =>
@@ -270,7 +270,7 @@ const layer = Layer.effect(
               ? yield* Effect.scoped(
                   // The ordinary store already holds its local refresh lock. Shared workers also
                   // drain operations before committing the marker, then the marker excludes new ones.
-                  (database.credentials ? gate(id) : Effect.void).pipe(
+                  (database.credentials ? gate(id, "exclusive") : Effect.void).pipe(
                     Effect.andThen(
                       replace(id, current.raw, {
                         ...current.value,

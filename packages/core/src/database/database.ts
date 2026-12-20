@@ -133,16 +133,19 @@ const openCredentials = Effect.fnUntraced(function* (path: string | undefined, d
   return { db, locks: canonical + ".locks" }
 })
 
-// A heartbeat can expire while an admitted worker is paused. A SQLite write lock survives a pause
-// and the OS releases it on exit. A separate empty file per login keeps network waits off the store.
-export const credentialGate = Effect.fnUntraced(function* (dir: string, key: string) {
+// A heartbeat can expire while an admitted worker is paused. SQLite shared/exclusive file locks
+// survive a pause, let concurrent workers overlap, and release on exit. A separate empty file per
+// login keeps network waits off the credential store.
+export const credentialGate = Effect.fnUntraced(function* (dir: string, key: string, mode: "shared" | "exclusive") {
   yield* Effect.promise(() => mkdir(dir, { recursive: true, mode: 0o700 }))
-  const filename = join(dir, key + ".gate")
-  const client = yield* Layer.build(sqliteLayer({ filename, disableWAL: true, busyTimeout: 0 }))
-  const sql = Context.get(client, SqlClient.SqlClient)
+  const sql = Context.get(
+    yield* Layer.build(sqliteLayer({ filename: join(dir, key + ".gate"), disableWAL: true, busyTimeout: 0 })),
+    SqlClient.SqlClient,
+  )
   // Closing the scoped connection rolls back the empty transaction. Never block the JS thread
   // waiting for a second connection in this process to release its lock.
-  yield* sql.unsafe("BEGIN IMMEDIATE").pipe(
+  if (mode === "shared") yield* sql.unsafe("BEGIN DEFERRED")
+  yield* sql.unsafe(mode === "shared" ? "SELECT 1 FROM sqlite_master LIMIT 1" : "BEGIN EXCLUSIVE").pipe(
     Effect.retry({
       while: (error) => error.reason._tag === "LockTimeoutError",
       schedule: Schedule.spaced("20 millis"),

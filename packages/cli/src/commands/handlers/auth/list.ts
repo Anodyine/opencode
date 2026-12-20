@@ -45,7 +45,7 @@ const list = Effect.fn("cli.auth.list")(function* (input) {
         type: copilot
           ? [type, copilot.domain, copilot.state, connection.status?.message].filter(Boolean).join("  ")
           : connection.type === "credential" && connection.experimental?.renewal
-            ? [type, connection.status?.message].join("  ")
+            ? [type, connection.status?.message].filter(Boolean).join("  ")
             : type,
       }
     }),

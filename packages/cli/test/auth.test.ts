@@ -128,17 +128,35 @@ describe.concurrent("auth command", () => {
     using server = authServer((request, url) => {
       if (url.pathname === "/api/integration") {
         return Response.json(
-          located(
-            [
-              { id: "opencode", name: "OpenCode Zen" },
-              { id: "anthropic", name: "Anthropic" },
-              { id: "opencode-go", name: "OpenCode Go" },
-            ].map((integration) => ({
-              ...integration,
+          located([
+            {
+              id: "opencode",
+              name: "OpenCode Zen",
               methods: [],
               connections: [{ type: "env", name: "TEST_API_KEY" }],
-            })),
-          ),
+            },
+            {
+              id: "anthropic",
+              name: "Anthropic",
+              methods: [],
+              connections: [{ type: "env", name: "TEST_API_KEY" }],
+            },
+            {
+              id: "opencode-go",
+              name: "OpenCode Go",
+              methods: [],
+              connections: [
+                {
+                  type: "credential",
+                  id: "cred_pending",
+                  label: "Work",
+                  method: "oauth",
+                  experimental: { renewal: "pending" },
+                  status: { status: "needs_auth", message: "Sign in again." },
+                },
+              ],
+            },
+          ]),
         )
       }
       return new Response("Not found", { status: 404 })
@@ -152,6 +170,7 @@ describe.concurrent("auth command", () => {
         .split("\n")
         .map((line) => line.split(/\s{2,}/)[0]),
     ).toEqual(["OpenCode Go", "OpenCode Zen", "Anthropic"])
+    expect(result.stdout).toContain("Sign in again.")
   })
 
   test("runs command authentication without interactive input", async () => {

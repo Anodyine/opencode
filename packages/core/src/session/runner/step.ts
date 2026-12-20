@@ -128,6 +128,7 @@ export const make = Effect.gen(function* () {
     // interrupted step as a crash would for the next server to settle.
     const handingOff = () => input.handoffPrepared?.() === true
     const admission = input.model.admission
+    let admissionFailed = false
     const executeTool = (call: ToolCall, cancel: Cancel) => {
       if (input.lastStep && call.name !== input.endsTurnTool)
         return new Tool.Error({ message: "Tools are disabled on the last step." })
@@ -156,7 +157,14 @@ export const make = Effect.gen(function* () {
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
           // A tool-bearing response can arrive long after dispatch, even after a different process lost a renewal.
           if (admission && (event.type === "tool-call" || event.type === "finish"))
-            yield* admission.check.pipe(Effect.mapError(SessionModelRequest.authenticationError))
+            yield* admission.check.pipe(
+              Effect.tapError(() =>
+                Effect.sync(() => {
+                  admissionFailed = true
+                }),
+              ),
+              Effect.mapError(SessionModelRequest.authenticationError),
+            )
           yield* publisher.publish(event)
           if (firstOutputAt === undefined && publisher.outputStarted()) firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return
@@ -214,7 +222,7 @@ export const make = Effect.gen(function* () {
         )
           return yield* Effect.failCause(stream.cause)
         if (publisher.hasStarted()) yield* publisher.streamed()
-        if (streamInterrupted) yield* stopTools
+        if (streamInterrupted || admissionFailed) yield* stopTools
         const fibers = toolRuns.map((run) => run.fiber)
         // Waiting for every tool hides a failure behind a sibling that keeps running, so a decline would leave the
         // step waiting for that sibling instead of stopping it. Watch for the first failure and stop the rest. During a
@@ -241,7 +249,7 @@ export const make = Effect.gen(function* () {
                   ).pipe(Effect.andThen(stopTools), Effect.andThen(Fiber.awaitAll(fibers))),
                 ]),
               ).pipe(Effect.exit)
-        if (!streamInterrupted && Exit.isFailure(joined) && fibers.length > 0) yield* stopTools
+        if (!streamInterrupted && !admissionFailed && Exit.isFailure(joined) && fibers.length > 0) yield* stopTools
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
         const exits = fibers.length === 0 ? [] : Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
         const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined), input.isLocationClosed())
@@ -442,8 +450,11 @@ export const make = Effect.gen(function* () {
             if (input.stopReason) yield* input.stopReason("user")
             return yield* Effect.interrupt
           }
-          // Only a closed Location hands off to a new one. Otherwise keep the claim for restart.
-          if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true })
+          // Only a closed Location hands off to a new one. Never continue a turn whose login changed.
+          if (input.isLocationClosed()) {
+            if (revoked && record.failure) return yield* new StepFailedError({ error: record.failure })
+            return Outcome.Completed({ needsContinuation: true })
+          }
           return yield* Effect.interrupt
         }
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)

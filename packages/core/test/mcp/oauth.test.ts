@@ -190,7 +190,7 @@ const memoryCredentials = (initial: Credential.Info[] = []) => {
   const rows = new Map(initial.map((row) => [row.id, row]))
   const unused = () => Effect.die("unused credential method")
   return Credential.Service.of({
-    admission: () => Effect.die("unused Credential.admission"),
+    admission: unused,
     refresh: unused,
     all: unused,
     create: unused,
