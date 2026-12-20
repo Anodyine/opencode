@@ -349,8 +349,10 @@ const layer = Layer.effect(
           return name ? { ...record.provider, name } : record.provider
         })
         const authUnavailable = new Set<ID>(
-          available
+          records
+            .values()
             .filter((record) => {
+              if (record.provider.activation === "disabled") return false
               const connection = byID.get(record.provider.integrationID ?? Integration.ID.make(record.provider.id))
                 ?.connections[0]
               return (

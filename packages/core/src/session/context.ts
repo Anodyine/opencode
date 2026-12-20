@@ -3,7 +3,7 @@ export * as SessionContext from "./context.js"
 import type { Message } from "@opencode/ai/effect"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Result } from "effect"
 import { Agent } from "../agent.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { CodeModeAgents } from "../codemode/agents.js"
@@ -154,14 +154,9 @@ const layer = Layer.effect(
         session.model?.variant === "persistent"
           ? { ...session, model: Model.Ref.make({ id: session.model.id, providerID: session.model.providerID }) }
           : session
-      let authFailed = false
-      const primary = yield* resolveModel(titleSession, { kind: "title", agent: agent.id }).pipe(
-        Effect.catch((error) => {
-          if (error._tag === "Integration.Authorization") authFailed = true
-          return Effect.undefined
-        }),
-      )
-      if (authFailed) return
+      const primaryResult = yield* Effect.result(resolveModel(titleSession, { kind: "title", agent: agent.id }))
+      if (Result.isFailure(primaryResult) && primaryResult.failure._tag === "Integration.Authorization") return
+      const primary = Result.isSuccess(primaryResult) ? primaryResult.success : undefined
       const candidate = yield* Effect.gen(function* () {
         if (agent.model) {
           const info = yield* model.get(agent.model.providerID, agent.model.id)

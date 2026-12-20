@@ -121,15 +121,14 @@ const layer = Layer.effect(
       const agent = (yield* agents.select(session.agent)).info?.model
       const preferred = agent && (yield* find(agent))
       if (preferred) return { info: preferred, variant: agent.variant }
-      if (agent && (yield* providers.available()).some((provider) => provider.id === agent.providerID))
-        return yield* unavailable(agent)
+      const authUnavailable = (yield* providers.snapshot()).authUnavailable
+      if (agent && authUnavailable.has(agent.providerID)) return yield* unavailable(agent)
       // The server default follows the latest Session used anywhere, so a Session without a model stays on the model
       // its last step ran on instead of moving to a newer default mid-conversation.
       const ran = yield* store.lastModel(session.id)
       const previous = ran && (yield* find(ran))
       if (previous) return { info: previous, variant: ran.variant }
-      if (ran && (yield* providers.available()).some((provider) => provider.id === ran.providerID))
-        return yield* unavailable(ran)
+      if (ran && authUnavailable.has(ran.providerID)) return yield* unavailable(ran)
       const configured = yield* catalog.default()
       if (configured) {
         const ref = Model.Ref.make({ providerID: configured.providerID, id: configured.id })
