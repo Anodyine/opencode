@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
-import { Global } from "@opencode/util/global"
 import { OPENCODE_VERSION } from "../src/version"
+import { Effect } from "effect"
+import { it } from "../../core/test/lib/effect"
+import { tmpdir } from "../../core/test/fixture/tmpdir"
+import { isolatedEnv } from "./fixture/environment"
 import { renderHelp } from "./fixture/help"
 import type { FormFields } from "@opencode/client"
 
@@ -77,50 +80,52 @@ describe.concurrent("auth command", () => {
     expect(requests.indexOf("/api/model/default")).toBeLessThan(requests.indexOf("/api/integration"))
   })
 
-  test("waits for the Copilot account lookup and shows the domain and rejection", async () => {
-    let calls = 0
-    const rejected = { status: "needs_auth", message: "GitHub rejected this Copilot login. Sign in again." }
-    using server = authServer((request, url) => {
-      if (url.pathname !== "/api/integration") return new Response("Not found", { status: 404 })
-      const checking = calls++ === 0
-      return Response.json(
-        located([
-          {
-            id: "github-copilot",
-            name: "GitHub Copilot",
-            methods: [],
-            connections: [
-              {
-                type: "credential",
-                method: "oauth",
-                id: "cred_example",
-                label: "Work",
-                experimental: {
-                  copilot: {
-                    domain: "company.ghe.com",
-                    apiEndpoint: "https://copilot-api.company.ghe.com",
-                    state: checking ? "checking" : "rejected",
+  it.live("waits for the Copilot account lookup and shows the domain and rejection", () =>
+    Effect.promise(async () => {
+      let calls = 0
+      const rejected = { status: "needs_auth", message: "GitHub rejected this Copilot login. Sign in again." }
+      using server = authServer((request, url) => {
+        if (url.pathname !== "/api/integration") return new Response("Not found", { status: 404 })
+        const checking = calls++ === 0
+        return Response.json(
+          located([
+            {
+              id: "github-copilot",
+              name: "GitHub Copilot",
+              methods: [],
+              connections: [
+                {
+                  type: "credential",
+                  method: "oauth",
+                  id: "cred_example",
+                  label: "Work",
+                  experimental: {
+                    copilot: {
+                      domain: "company.ghe.com",
+                      apiEndpoint: "https://copilot-api.company.ghe.com",
+                      state: checking ? "checking" : "rejected",
+                    },
                   },
+                  ...(checking ? {} : { status: rejected }),
                 },
-                ...(checking ? {} : { status: rejected }),
-              },
-            ],
-          },
-        ]),
-      )
-    })
-    const args = ["auth", "list", "--server", server.url.toString()]
-    const json = await cli([...args, "--format", "json"])
-    expect({ code: json.exitCode, stderr: json.stderr }).toEqual({ code: 0, stderr: "" })
-    expect(JSON.parse(json.stdout)[0].connections[0]).toMatchObject({
-      status: rejected,
-      experimental: { copilot: { domain: "company.ghe.com", state: "rejected" } },
-    })
-    expect(calls).toBe(2)
-    const table = await cli(args)
-    expect(table.stdout).toContain("company.ghe.com")
-    expect(table.stdout).toContain("Sign in again")
-  })
+              ],
+            },
+          ]),
+        )
+      })
+      const args = ["auth", "list", "--server", server.url.toString()]
+      const json = await cli([...args, "--format", "json"])
+      expect({ code: json.exitCode, stderr: json.stderr }).toEqual({ code: 0, stderr: "" })
+      expect(JSON.parse(json.stdout)[0].connections[0]).toMatchObject({
+        status: rejected,
+        experimental: { copilot: { domain: "company.ghe.com", state: "rejected" } },
+      })
+      expect(calls).toBe(2)
+      const table = await cli(args)
+      expect(table.stdout).toContain("company.ghe.com")
+      expect(table.stdout).toContain("Sign in again")
+    }),
+  )
 
   test("lists OpenCode Go before Zen and preserves the remaining integration order", async () => {
     using server = authServer((request, url) => {
@@ -340,8 +345,11 @@ describe.concurrent("auth command", () => {
   test("removes a selected stored credential once the global config Location's plugins are loaded", async () => {
     const removed: string[] = []
     const steps: string[] = []
+    await using root = await tmpdir("opencode-cli-logout-")
+    const env = isolatedEnv(root.path)
+    const config = path.join(env.XDG_CONFIG_HOME, "opencode")
     using server = authServer((request, url) => {
-      if (url.pathname === "/api/plugin" && url.searchParams.get("location[directory]") === Global.Path.config) {
+      if (url.pathname === "/api/plugin" && url.searchParams.get("location[directory]") === config) {
         // A cold Location lists no plugins until its first activation.
         const loaded = steps.includes("plugins: none")
         steps.push(loaded ? "plugins: loaded" : "plugins: none")
@@ -373,7 +381,7 @@ describe.concurrent("auth command", () => {
       return new Response("Not found", { status: 404 })
     })
 
-    const result = await cli(["auth", "logout", "anthropic", "cred_test", "--server", server.url.toString()])
+    const result = await runCli(["auth", "logout", "anthropic", "cred_test", "--server", server.url.toString()], env)
     expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
     expect(result.stdout).toContain("Removed account from Anthropic")
     expect(removed).toEqual(["cred_test"])
@@ -428,8 +436,14 @@ function located<T>(data: T) {
 }
 
 async function cli(args: string[]) {
+  await using root = await tmpdir("opencode-cli-auth-")
+  return await runCli(args, isolatedEnv(root.path))
+}
+
+async function runCli(args: string[], env: ReturnType<typeof isolatedEnv>) {
   const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
     cwd: path.join(import.meta.dir, ".."),
+    env,
     stdout: "pipe",
     stderr: "pipe",
   })

@@ -140,9 +140,13 @@ describe("GithubCopilotPlugin", () => {
     })
   })
 
+  const connections = Effect.fn(function* () {
+    const integrations = yield* Integration.Service
+    return required((yield* integrations.list()).find((item) => item.id === "github-copilot")).connections
+  })
+
   it.effect("reports a rejected GitHub.com login without exposing the credential or trying model discovery", () =>
     Effect.gen(function* () {
-      const integrations = yield* Integration.Service
       const requests: string[] = []
       const http = HttpClient.make((request) =>
         Effect.sync(() => {
@@ -154,7 +158,7 @@ describe("GithubCopilotPlugin", () => {
       yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, http))
       yield* advance(() => requests.length > 0)
       yield* drain
-      const connection = (yield* integrations.list()).find((item) => item.id === "github-copilot")?.connections[0]
+      const connection = (yield* connections())[0]
       expect(connection).toMatchObject({
         status: { status: "needs_auth" },
         experimental: {
@@ -167,11 +171,6 @@ describe("GithubCopilotPlugin", () => {
       expect(requests).toEqual(["https://api.github.com/copilot_internal/user"])
     }),
   )
-
-  const connections = Effect.fn(function* () {
-    const integrations = yield* Integration.Service
-    return required((yield* integrations.list()).find((item) => item.id === "github-copilot")).connections
-  })
 
   it.effect("only checks the selected account and publishes origins without paths or query parameters", () =>
     Effect.gen(function* () {

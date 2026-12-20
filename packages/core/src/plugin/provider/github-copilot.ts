@@ -203,7 +203,7 @@ export const GithubCopilotPlugin = define({
         const metadata = credential?.type === "oauth" ? credential.metadata : undefined
         const domain = loginDomain(metadata)
         if (!domain) return { connection, value: {}, poll: false }
-        const account = accountKey(IntegrationConnection.key(connection), token, metadata)
+        const account = accountKey(IntegrationConnection.key(connection), token, domain)
         const result: Account =
           credential?.type === "oauth" && expired(credential, clock.currentTimeMillisUnsafe())
             ? { state: "expired" }
@@ -533,7 +533,7 @@ function describeAccount(
   now: number,
 ) {
   const domain = loginDomain(value.metadata)
-  const key = accountKey(IntegrationConnection.key({ type: "credential", id }), value.refresh, value.metadata)
+  const key = accountKey(IntegrationConnection.key({ type: "credential", id }), value.refresh, domain)
   const result = active && checked?.key === key ? checked.result : undefined
   const apiEndpoint = domain && origin(result?.endpoint ?? copilotBaseURL(value.metadata))
   const state = accountState(value, now, active, domain, result)
@@ -557,7 +557,7 @@ function accountState(
   return result?.state ?? "checking"
 }
 
-function accountProblem(state: string) {
+function accountProblem(state: ReturnType<typeof accountState>) {
   if (state === "rejected") return "GitHub rejected this Copilot login. Sign in again."
   if (state === "expired") return "This Copilot login expired. Sign in again."
   if (state === "no_access") return "This account does not have Copilot chat access."
@@ -580,8 +580,8 @@ function origin(endpoint: string) {
   if (url?.protocol === "https:" && !url.username && !url.password) return url.origin
 }
 
-function accountKey(id: string | undefined, token: string, metadata?: Readonly<Record<string, unknown>>) {
-  return `github-copilot-endpoint:${id}:${loginDomain(metadata)}:${SharedCache.fingerprint(token)}`
+function accountKey(id: string | undefined, token: string, domain?: string) {
+  return `github-copilot-endpoint:${id}:${domain}:${SharedCache.fingerprint(token)}`
 }
 
 function lookup(http: HttpClient.HttpClient, app: App.Info, token: string, domain: string) {

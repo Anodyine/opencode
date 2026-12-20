@@ -126,9 +126,9 @@ Use standalone mode to start a fresh lookup for the active account.
 opencode auth list --standalone --format json
 ```
 
-Each saved Copilot OAuth connection includes `experimental.copilot` with the login `domain`, the API origin
-(`apiEndpoint`) and a `state`. GitHub.com and GitHub Enterprise can use the same API origin. Use the domain
-to tell the sign-ins apart.
+The `experimental.copilot` object on a saved Copilot OAuth connection reports its `state` and, when available,
+the login `domain` and API origin (`apiEndpoint`). GitHub.com and GitHub Enterprise can use the same API origin.
+Use the domain to tell the sign-ins apart.
 
 - `accepted` means the account lookup succeeded. It does not establish a subscription plan.
 - `rejected` means GitHub returned HTTP 401, `expired` means the saved expiry has passed, and `no_access` means
