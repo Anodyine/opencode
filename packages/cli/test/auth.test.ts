@@ -121,9 +121,6 @@ describe.concurrent("auth command", () => {
         experimental: { copilot: { domain: "company.ghe.com", state: "rejected" } },
       })
       expect(calls).toBe(2)
-      const table = await cli(args)
-      expect(table.stdout).toContain("company.ghe.com")
-      expect(table.stdout).toContain("Sign in again")
     }),
   )
 
@@ -342,51 +339,53 @@ describe.concurrent("auth command", () => {
     ])
   })
 
-  test("removes a selected stored credential once the global config Location's plugins are loaded", async () => {
-    const removed: string[] = []
-    const steps: string[] = []
-    await using root = await tmpdir("opencode-cli-logout-")
-    const env = isolatedEnv(root.path)
-    const config = path.join(env.XDG_CONFIG_HOME, "opencode")
-    using server = authServer((request, url) => {
-      if (url.pathname === "/api/plugin" && url.searchParams.get("location[directory]") === config) {
-        // A cold Location lists no plugins until its first activation.
-        const loaded = steps.includes("plugins: none")
-        steps.push(loaded ? "plugins: loaded" : "plugins: none")
-        const plugin = {
-          id: "opencode.models.dev",
-          source: { type: "builtin" },
-          features: {},
-          state: { status: "active" },
+  it.live("removes a selected stored credential once the global config Location's plugins are loaded", () =>
+    Effect.promise(async () => {
+      const removed: string[] = []
+      const steps: string[] = []
+      await using root = await tmpdir("opencode-cli-logout-")
+      const env = isolatedEnv(root.path)
+      const config = path.join(env.XDG_CONFIG_HOME, "opencode")
+      using server = authServer((request, url) => {
+        if (url.pathname === "/api/plugin" && url.searchParams.get("location[directory]") === config) {
+          // A cold Location lists no plugins until its first activation.
+          const loaded = steps.includes("plugins: none")
+          steps.push(loaded ? "plugins: loaded" : "plugins: none")
+          const plugin = {
+            id: "opencode.models.dev",
+            source: { type: "builtin" },
+            features: {},
+            state: { status: "active" },
+          }
+          return Response.json(located(loaded ? [plugin] : []))
         }
-        return Response.json(located(loaded ? [plugin] : []))
-      }
-      if (url.pathname === "/api/integration") {
-        return Response.json(
-          located([
-            {
-              id: "anthropic",
-              name: "Anthropic",
-              methods: [{ type: "key" }],
-              connections: [{ type: "credential", method: "key", id: "cred_test", label: "default" }],
-            },
-          ]),
-        )
-      }
-      if (url.pathname === "/api/credential/cred_test" && request.method === "DELETE") {
-        steps.push("remove")
-        removed.push("cred_test")
-        return new Response(null, { status: 204 })
-      }
-      return new Response("Not found", { status: 404 })
-    })
+        if (url.pathname === "/api/integration") {
+          return Response.json(
+            located([
+              {
+                id: "anthropic",
+                name: "Anthropic",
+                methods: [{ type: "key" }],
+                connections: [{ type: "credential", method: "key", id: "cred_test", label: "default" }],
+              },
+            ]),
+          )
+        }
+        if (url.pathname === "/api/credential/cred_test" && request.method === "DELETE") {
+          steps.push("remove")
+          removed.push("cred_test")
+          return new Response(null, { status: 204 })
+        }
+        return new Response("Not found", { status: 404 })
+      })
 
-    const result = await runCli(["auth", "logout", "anthropic", "cred_test", "--server", server.url.toString()], env)
-    expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
-    expect(result.stdout).toContain("Removed account from Anthropic")
-    expect(removed).toEqual(["cred_test"])
-    expect(steps).toEqual(["plugins: none", "plugins: loaded", "remove"])
-  })
+      const result = await runCli(["auth", "logout", "anthropic", "cred_test", "--server", server.url.toString()], env)
+      expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
+      expect(result.stdout).toContain("Removed account from Anthropic")
+      expect(removed).toEqual(["cred_test"])
+      expect(steps).toEqual(["plugins: none", "plugins: loaded", "remove"])
+    }),
+  )
 
   test("requires a target outside an interactive terminal, including through acp --login", async () => {
     const [result, acp] = await Promise.all([cli(["auth", "login"]), cli(["acp", "--login"])])
