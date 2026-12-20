@@ -6,7 +6,7 @@ export const CredentialTable = sqliteTable("credential", {
   id: text().$type<Credential.ID>().primaryKey(),
   integration_id: text().$type<Credential.Info["integrationID"]>(),
   label: text().notNull(),
-  value: text({ mode: "json" }).$type<Credential.Value>().notNull(),
+  value: text({ mode: "json" }).$type<Credential.Value & { refreshPending?: string }>().notNull(),
   connector_id: text(),
   method_id: text(),
   active: integer({ mode: "boolean" }),
