@@ -94,6 +94,12 @@ export interface OAuthImplementation {
   readonly authorize: (answer: Form.Answer) => Effect.Effect<OAuthAuthorization, unknown, Scope.Scope>
   /** The issuer consumes a refresh token on use, even if the response is lost. */
   readonly rotatingRefresh?: boolean
+  /** Public details of a stored login. This projection must not perform I/O or include secrets. */
+  readonly describe?: (
+    id: Credential.ID,
+    value: Credential.OAuth,
+    active: boolean,
+  ) => Pick<IntegrationConnection.CredentialInfo, "experimental" | "status">
   readonly refresh?: (credential: Credential.OAuth) => Effect.Effect<Credential.OAuth, unknown>
   /** Signs the credential out remotely before it is removed; a failure is logged and removal continues. */
   readonly revoke?: (credential: Credential.OAuth) => Effect.Effect<void, unknown>
@@ -433,6 +439,7 @@ const layer = Layer.effect(
         readonly identity: NonNullable<OAuthImplementation["identity"]>
         readonly saved: readonly Credential.Info[]
       }>,
+      describe = true,
     ) => {
       const credential = (item: Credential.Info) => ({
         type: "credential" as const,
@@ -440,6 +447,7 @@ const layer = Layer.effect(
         label: item.label,
         method: item.value.type,
       })
+      const active = shared.some((group) => group.saved.length > 0) ? undefined : saved.at(-1)
       const credentials = [
         ...shared.flatMap((group) =>
           group.saved
@@ -453,7 +461,14 @@ const layer = Layer.effect(
             })
             .toReversed(),
         ),
-        ...saved.map(credential).toReversed(),
+        ...saved
+          .map((item) => {
+            const connection = credential(item)
+            if (!describe || item.value.type !== "oauth") return connection
+            const method = entry?.implementations.get(item.value.methodID)
+            return { ...connection, ...method?.describe?.(item.id, item.value, item === active) }
+          })
+          .toReversed(),
       ]
       const env = (entry?.methods ?? [])
         .filter((method) => method.type === "env")
@@ -816,7 +831,8 @@ const layer = Layer.effect(
         active: Effect.fn("Integration.connection.active")(function* (id) {
           const entry = state.get().integrations.get(id)
           const saved = yield* savedFor(id, entry)
-          return resolveConnections(entry, saved.own, saved.shared)[0]
+          // Discovery uses this identity to detect account changes. Its own status must not invalidate the lookup.
+          return resolveConnections(entry, saved.own, saved.shared, false)[0]
         }),
         resolve: Effect.fn("Integration.connection.resolve")(function* (connection) {
           if (connection.type === "env") {

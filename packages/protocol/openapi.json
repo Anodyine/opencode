@@ -22831,6 +22831,23 @@
           "experimental": {
             "type": "object",
             "properties": {
+              "copilot": {
+                "type": "object",
+                "properties": {
+                  "domain": {
+                    "type": "string"
+                  },
+                  "apiEndpoint": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": ["unchecked", "checking", "unknown", "accepted", "rejected", "expired", "no_access"]
+                  }
+                },
+                "required": ["state"],
+                "additionalProperties": false
+              },
               "identity": {
                 "type": "string"
               }

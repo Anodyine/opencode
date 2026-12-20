@@ -1676,6 +1676,11 @@ declare module "opencode:plugin" {
     method: "key" | "oauth" | "external"
     status?: ConnectionStatus
     experimental?: {
+      copilot?: {
+        domain?: string
+        apiEndpoint?: string
+        state: "unchecked" | "checking" | "unknown" | "accepted" | "rejected" | "expired" | "no_access"
+      }
       identity?: string
     }
   }

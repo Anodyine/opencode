@@ -1079,7 +1079,14 @@ export type ConnectionCredentialInfo = {
   label: string
   method: "key" | "oauth" | "external"
   status?: ConnectionStatus
-  experimental?: { identity?: string }
+  experimental?: {
+    copilot?: {
+      domain?: string
+      apiEndpoint?: string
+      state: "unchecked" | "checking" | "unknown" | "accepted" | "rejected" | "expired" | "no_access"
+    }
+    identity?: string
+  }
 }
 
 export type ConnectionEnvInfo = { type: "env"; name: string; status?: ConnectionStatus }

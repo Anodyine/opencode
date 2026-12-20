@@ -77,6 +77,51 @@ describe.concurrent("auth command", () => {
     expect(requests.indexOf("/api/model/default")).toBeLessThan(requests.indexOf("/api/integration"))
   })
 
+  test("waits for the Copilot account lookup and shows the domain and rejection", async () => {
+    let calls = 0
+    const rejected = { status: "needs_auth", message: "GitHub rejected this Copilot login. Sign in again." }
+    using server = authServer((request, url) => {
+      if (url.pathname !== "/api/integration") return new Response("Not found", { status: 404 })
+      const checking = calls++ === 0
+      return Response.json(
+        located([
+          {
+            id: "github-copilot",
+            name: "GitHub Copilot",
+            methods: [],
+            connections: [
+              {
+                type: "credential",
+                method: "oauth",
+                id: "cred_example",
+                label: "Work",
+                experimental: {
+                  copilot: {
+                    domain: "company.ghe.com",
+                    apiEndpoint: "https://copilot-api.company.ghe.com",
+                    state: checking ? "checking" : "rejected",
+                  },
+                },
+                ...(checking ? {} : { status: rejected }),
+              },
+            ],
+          },
+        ]),
+      )
+    })
+    const args = ["auth", "list", "--server", server.url.toString()]
+    const json = await cli([...args, "--format", "json"])
+    expect({ code: json.exitCode, stderr: json.stderr }).toEqual({ code: 0, stderr: "" })
+    expect(JSON.parse(json.stdout)[0].connections[0]).toMatchObject({
+      status: rejected,
+      experimental: { copilot: { domain: "company.ghe.com", state: "rejected" } },
+    })
+    expect(calls).toBe(2)
+    const table = await cli(args)
+    expect(table.stdout).toContain("company.ghe.com")
+    expect(table.stdout).toContain("Sign in again")
+  })
+
   test("lists OpenCode Go before Zen and preserves the remaining integration order", async () => {
     using server = authServer((request, url) => {
       if (url.pathname === "/api/integration") {

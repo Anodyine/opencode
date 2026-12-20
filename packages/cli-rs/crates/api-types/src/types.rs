@@ -7192,6 +7192,35 @@ pub struct ConnectionStatus {
     pub url: Option<String>,
 }
 
+literal_enum! {
+ConnectionCredentialInfoExperimentalCopilotState {
+    Unchecked => "unchecked",
+    Checking => "checking",
+    Unknown2 => "unknown",
+    Accepted => "accepted",
+    Rejected => "rejected",
+    Expired => "expired",
+    NoAccess => "no_access",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionCredentialInfoExperimentalCopilot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(rename = "apiEndpoint", default, skip_serializing_if = "Option::is_none")]
+    pub api_endpoint: Option<String>,
+    pub state: ConnectionCredentialInfoExperimentalCopilotState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConnectionCredentialInfoExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copilot: Option<ConnectionCredentialInfoExperimentalCopilot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionCredentialInfo {
     pub r#type: tag::Credential,
@@ -7201,7 +7230,7 @@ pub struct ConnectionCredentialInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ConnectionStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub experimental: Option<ProviderInfoExperimental>,
+    pub experimental: Option<ConnectionCredentialInfoExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

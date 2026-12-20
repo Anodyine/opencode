@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Effect, Schedule } from "effect"
 import { OpenCode, type IntegrationInfo, type IntegrationMethod, type OpenCodeClient } from "@opencode/client"
 import { Service } from "@opencode/client/effect/service"
 import { ServerConnection } from "../../../services/server-connection"
@@ -15,12 +15,28 @@ export function request<A>(run: (signal: AbortSignal) => Promise<A>) {
   return Effect.tryPromise({ try: run, catch: (cause) => cause })
 }
 
-export const loadIntegrations = Effect.fn("cli.auth.integrations")(function* (client: OpenCodeClient) {
+export const loadIntegrations = Effect.fn("cli.auth.integrations")(function* (
+  client: OpenCodeClient,
+  options?: { waitForAccount: boolean },
+) {
   yield* waitForPlugins(client, location.directory)
-  return yield* request((signal) => client.integration.list({ location }, { signal })).pipe(
+  const list = request((signal) => client.integration.list({ location }, { signal })).pipe(
     Effect.map((response) =>
       response.data.toSorted((a, b) => Number(b.id === "opencode-go") - Number(a.id === "opencode-go")),
     ),
+  )
+  if (!options?.waitForAccount) return yield* list
+  // Discovery runs in the background. Wait only for an active check, without making a second GitHub request.
+  return yield* list.pipe(
+    Effect.repeat({
+      while: (items) =>
+        items.some((item) =>
+          item.connections.some(
+            (connection) => connection.type === "credential" && connection.experimental?.copilot?.state === "checking",
+          ),
+        ),
+      schedule: Schedule.spaced("100 millis").pipe(Schedule.upTo({ duration: "6 seconds" })),
+    }),
   )
 })
 

@@ -121,7 +121,7 @@ describe("GithubCopilotPlugin", () => {
       }),
     )
 
-  const connect = Effect.fn(function* (metadata?: Record<string, string>) {
+  const connect = Effect.fn(function* (metadata?: Record<string, string>, expires = 0) {
     const credentials = yield* Credential.Service
     const providers = yield* Provider.Service
     yield* providers.transform((draft) => {
@@ -134,11 +134,125 @@ describe("GithubCopilotPlugin", () => {
         methodID: Integration.MethodID.make("device"),
         access: "token",
         refresh: "token",
-        expires: 0,
+        expires,
         ...(metadata ? { metadata } : {}),
       }),
     })
   })
+
+  it.effect("reports a rejected GitHub.com login without exposing the credential or trying model discovery", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const requests: string[] = []
+      const http = HttpClient.make((request) =>
+        Effect.sync(() => {
+          requests.push(request.url)
+          return HttpClientResponse.fromWeb(request, new Response("private error", { status: 401 }))
+        }),
+      )
+      yield* connect({ apiEndpoint: "https://api.individual.githubcopilot.com", private: "hidden" })
+      yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, http))
+      yield* advance(() => requests.length > 0)
+      yield* drain
+      const connection = (yield* integrations.list()).find((item) => item.id === "github-copilot")?.connections[0]
+      expect(connection).toMatchObject({
+        status: { status: "needs_auth" },
+        experimental: {
+          copilot: { domain: "github.com", apiEndpoint: "https://api.individual.githubcopilot.com", state: "rejected" },
+        },
+      })
+      expect(JSON.stringify(connection)).not.toContain("private error")
+      expect(JSON.stringify(connection)).not.toContain("hidden")
+      expect(JSON.stringify(connection)).not.toContain("token")
+      expect(requests).toEqual(["https://api.github.com/copilot_internal/user"])
+    }),
+  )
+
+  const connections = Effect.fn(function* () {
+    const integrations = yield* Integration.Service
+    return required((yield* integrations.list()).find((item) => item.id === "github-copilot")).connections
+  })
+
+  it.effect("only checks the selected account and publishes origins without paths or query parameters", () =>
+    Effect.gen(function* () {
+      const requests: string[] = []
+      yield* connect({ apiEndpoint: "https://api.individual.githubcopilot.com/private?key=secret" })
+      yield* connect({ enterpriseUrl: "https://Company.ghe.com/" })
+      yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, copilotAPI(requests)))
+      yield* advance(() => requests.some((url) => url.endsWith("/models")))
+      const accounts = yield* connections()
+      expect(accounts).toMatchObject([
+        {
+          experimental: {
+            copilot: {
+              domain: "company.ghe.com",
+              state: "accepted",
+              apiEndpoint: "https://api.business.githubcopilot.com",
+            },
+          },
+        },
+        {
+          experimental: {
+            copilot: {
+              domain: "github.com",
+              state: "unchecked",
+              apiEndpoint: "https://api.individual.githubcopilot.com",
+            },
+          },
+        },
+      ])
+      expect(JSON.stringify(accounts)).not.toContain("secret")
+      expect(requests.filter((url) => url.endsWith("/copilot_internal/user"))).toEqual([
+        "https://api.company.ghe.com/copilot_internal/user",
+      ])
+    }),
+  )
+
+  it.effect("reports a known expiry without contacting GitHub", () =>
+    Effect.gen(function* () {
+      const requests: string[] = []
+      yield* TestClock.setTime(1000)
+      yield* connect(undefined, 1)
+      yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, copilotAPI(requests)))
+      yield* drain
+      expect((yield* connections())[0]).toMatchObject({
+        status: { status: "needs_auth" },
+        experimental: { copilot: { state: "expired" } },
+      })
+      expect(requests).toEqual([])
+    }),
+  )
+
+  it.effect("does not let a previous success hide rejection or keep a rejection after recovery", () =>
+    Effect.gen(function* () {
+      const replies = [
+        Response.json({ chat_enabled: true }),
+        new Response(null, { status: 401 }),
+        Response.json({ chat_enabled: true }),
+        Response.json({ chat_enabled: false }),
+        Response.json({}),
+      ]
+      let count = 0
+      const http = HttpClient.make((request) =>
+        Effect.sync(() =>
+          HttpClientResponse.fromWeb(
+            request,
+            request.url.endsWith("/copilot_internal/user") ? required(replies[count++]) : Response.json({ data: [] }),
+          ),
+        ),
+      )
+      yield* connect()
+      yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, http))
+      for (const [index, state] of ["accepted", "rejected", "accepted", "no_access", "unknown"].entries()) {
+        if (index) yield* TestClock.adjust("10 minutes")
+        yield* advance(() => count > index)
+        yield* drain
+        const account = (yield* connections())[0]
+        expect(account).toMatchObject({ experimental: { copilot: { state } } })
+        expect(account?.status?.status).toBe(state === "rejected" || state === "no_access" ? "needs_auth" : undefined)
+      }
+    }),
+  )
 
   it.effect("reloads providers only when a refreshed model list changes", () =>
     Effect.gen(function* () {
@@ -235,6 +349,9 @@ describe("GithubCopilotPlugin", () => {
       yield* advance(() => requests.some((url) => url.endsWith("/models")))
 
       expect(requests).toContain("https://api.individual.githubcopilot.com/models")
+      const account = (yield* connections())[0]
+      expect(account).toMatchObject({ experimental: { copilot: { state: "unknown" } } })
+      expect(account?.status).toBeUndefined()
     }),
   )
 

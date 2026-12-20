@@ -1,4 +1,3 @@
-import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import type { SessionRequestKind, SessionTitle } from "@opencode/plugin/effect/session"
 import { isRecord } from "@opencode/util/record"
 import { Clock, Effect, Option, Schema } from "effect"
@@ -23,6 +22,7 @@ const clientID = "Ov23li8tweQw6odWQebz"
 const apiVersion = "2026-08-01"
 const userApiVersion = "2025-04-01"
 const pollingSafetyMargin = 3000
+const integrationID = Integration.ID.make("github-copilot")
 const methodID = Integration.MethodID.make("device")
 
 const Device = Schema.Struct({
@@ -58,7 +58,7 @@ const decodeBody = Schema.decodeUnknownOption(JsonBody)
 
 const oauth = (app: App.Info) =>
   ({
-    integrationID: Integration.ID.make("github-copilot"),
+    integrationID,
     method: {
       id: methodID,
       type: "oauth",
@@ -163,11 +163,13 @@ const oauth = (app: App.Info) =>
           callback: poll(interval),
         }
       }),
-  }) satisfies IntegrationOAuthMethodRegistration
+  }) satisfies Integration.OAuthImplementation
 
 export const GithubCopilotPlugin = define({
   id: "opencode.provider.github.copilot",
   effect: Effect.fn(function* (ctx) {
+    const integrations = yield* Integration.Service
+    const clock = yield* Clock.Clock
     const providers = yield* Provider.Service
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
@@ -181,6 +183,8 @@ export const GithubCopilotPlugin = define({
     const login = yield* credentialSettings(ctx, "github-copilot", (value) =>
       value.type === "oauth" ? { baseURL: copilotBaseURL(value.metadata) } : {},
     )
+    // A switched or replaced credential must not inherit another account's verdict.
+    let checked: Checked | undefined
     const discovered = yield* ProviderRefresh.start({
       integrationID: "github-copilot",
       initial: {} as {
@@ -197,43 +201,31 @@ export const GithubCopilotPlugin = define({
         const token = copilotToken(credential)
         if (!connection || !token) return { connection, value: {}, poll: false }
         const metadata = credential?.type === "oauth" ? credential.metadata : undefined
-        // The account's API endpoint changes with its plan, so read it again on every refresh; the one stored at
-        // login is the fallback.
-        const endpoint = yield* cache
-          .get({
-            key: `github-copilot-endpoint:${IntegrationConnection.key(connection)}`,
-            ...options,
-            load: ctx.integration.connection.resolve(connection).pipe(
-              Effect.flatMap((current) =>
-                copilotToken(current)
-                  ? HttpClient.filterStatusOk(http)
-                      .execute(
-                        HttpClientRequest.get(
-                          userURL(
-                            current?.type === "oauth" && typeof current.metadata?.enterpriseUrl === "string"
-                              ? current.metadata.enterpriseUrl
-                              : undefined,
-                          ),
-                        ).pipe(
-                          HttpClientRequest.setHeaders({
-                            Accept: "application/json",
-                            Authorization: `Bearer ${copilotToken(current)}`,
-                            "User-Agent": App.useragent(ctx.app),
-                            "X-GitHub-Api-Version": userApiVersion,
-                          }),
-                        ),
-                      )
-                      .pipe(
-                        Effect.flatMap(HttpClientResponse.schemaBodyJson(User)),
-                        Effect.map((user) => user.endpoints?.api?.replace(/\/+$/, "")),
-                        Effect.timeout("5 seconds"),
-                      )
-                  : Effect.fail(new Error("GitHub Copilot connection has no token")),
-              ),
-            ),
-          })
-          .pipe(Effect.orElseSucceed(() => undefined))
-        const url = endpoint || copilotBaseURL(metadata)
+        const domain = loginDomain(metadata)
+        if (!domain) return { connection, value: {}, poll: false }
+        const account = accountKey(IntegrationConnection.key(connection), token, metadata)
+        const result: Account =
+          credential?.type === "oauth" && expired(credential, clock.currentTimeMillisUnsafe())
+            ? { state: "expired" }
+            : yield* cache
+                .get({
+                  key: account,
+                  ...options,
+                  load: ctx.integration.connection.resolve(connection).pipe(
+                    Effect.flatMap((current) => {
+                      const currentToken = copilotToken(current)
+                      const currentMetadata = current?.type === "oauth" ? current.metadata : undefined
+                      if (currentToken !== token || domain !== loginDomain(currentMetadata))
+                        return Effect.succeed<Account>({ state: "unknown" })
+                      return lookup(http, ctx.app, token, domain)
+                    }),
+                  ),
+                  keep: () => false,
+                })
+                .pipe(Effect.orElseSucceed(() => ({ state: "unknown" as const })))
+        checked = { key: account, result }
+        if (accountProblem(result.state)) return { connection, value: {} }
+        const url = result.endpoint || copilotBaseURL(metadata)
         const headers = (yield* providers.get(Provider.ID.githubCopilot))?.headers ?? {}
         const key = modelsKey(connection, url, headers)
         const discovery = yield* Effect.all(
@@ -293,15 +285,18 @@ export const GithubCopilotPlugin = define({
       }),
     })
 
-    yield* ctx.integration.transform((editor) => {
-      editor.method.remove("github-copilot", { type: "key" })
+    yield* integrations.transform((editor) => {
+      editor.method.remove(integrationID, { type: "key" })
       // models.dev lists GITHUB_TOKEN, which git and Actions usually set without Copilot access. GitHub's Copilot CLI
       // reads a dedicated token from COPILOT_GITHUB_TOKEN first.
       editor.method.update({
-        integrationID: Provider.ID.githubCopilot,
+        integrationID,
         method: { type: "env", names: ["COPILOT_GITHUB_TOKEN"] },
       })
-      editor.method.update(oauth(ctx.app))
+      editor.method.update({
+        ...oauth(ctx.app),
+        describe: (id, value, active) => describeAccount(id, value, active, checked, clock.currentTimeMillisUnsafe()),
+      })
     })
     yield* ctx.provider.transform((evt) => {
       const item = evt.get(Provider.ID.githubCopilot)
@@ -522,6 +517,101 @@ export const GithubCopilotPlugin = define({
     )
   }),
 } satisfies PluginInternal.InternalPlugin)
+
+type Account = {
+  state: "accepted" | "rejected" | "expired" | "no_access" | "unknown"
+  endpoint?: string
+}
+
+type Checked = { key: string; result: Account }
+
+function describeAccount(
+  id: Credential.ID,
+  value: Credential.OAuth,
+  active: boolean,
+  checked: Checked | undefined,
+  now: number,
+) {
+  const domain = loginDomain(value.metadata)
+  const key = accountKey(IntegrationConnection.key({ type: "credential", id }), value.refresh, value.metadata)
+  const result = active && checked?.key === key ? checked.result : undefined
+  const apiEndpoint = domain && origin(result?.endpoint ?? copilotBaseURL(value.metadata))
+  const state = accountState(value, now, active, domain, result)
+  const message = accountProblem(state)
+  return {
+    experimental: { copilot: { domain, apiEndpoint, state } },
+    ...(message ? { status: { status: "needs_auth" as const, message } } : {}),
+  }
+}
+
+function accountState(
+  value: Credential.OAuth,
+  now: number,
+  active: boolean,
+  domain?: string,
+  result?: Account,
+): Account["state"] | "checking" | "unchecked" {
+  if (expired(value, now)) return "expired"
+  if (!active) return "unchecked"
+  if (!domain || !value.refresh) return "unknown"
+  return result?.state ?? "checking"
+}
+
+function accountProblem(state: string) {
+  if (state === "rejected") return "GitHub rejected this Copilot login. Sign in again."
+  if (state === "expired") return "This Copilot login expired. Sign in again."
+  if (state === "no_access") return "This account does not have Copilot chat access."
+}
+
+function expired(value: Credential.OAuth, now: number) {
+  return value.expires !== 0 && value.expires <= now
+}
+
+function loginDomain(metadata?: Readonly<Record<string, unknown>>) {
+  const enterprise = metadata?.enterpriseUrl
+  if (enterprise === undefined) return "github.com"
+  if (typeof enterprise !== "string" || !enterprise) return
+  const url = URL.parse(`https://${normalizeDomain(enterprise)}`)
+  if (url && !url.username && !url.password && !url.search && !url.hash && url.pathname === "/") return url.host
+}
+
+function origin(endpoint: string) {
+  const url = URL.parse(endpoint)
+  if (url?.protocol === "https:" && !url.username && !url.password) return url.origin
+}
+
+function accountKey(id: string | undefined, token: string, metadata?: Readonly<Record<string, unknown>>) {
+  return `github-copilot-endpoint:${id}:${loginDomain(metadata)}:${SharedCache.fingerprint(token)}`
+}
+
+function lookup(http: HttpClient.HttpClient, app: App.Info, token: string, domain: string) {
+  return http
+    .execute(
+      HttpClientRequest.get(userURL(domain)).pipe(
+        HttpClientRequest.setHeaders({
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          "User-Agent": App.useragent(app),
+          "X-GitHub-Api-Version": userApiVersion,
+        }),
+      ),
+    )
+    .pipe(
+      Effect.flatMap((response) => {
+        if (response.status === 401) return Effect.succeed<Account>({ state: "rejected" })
+        return HttpClientResponse.filterStatusOk(response).pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(User)),
+          Effect.map((user): Account => {
+            if (user.chat_enabled === false) return { state: "no_access" }
+            const endpoint = user.endpoints?.api?.replace(/\/+$/, "")
+            if (!user.chat_enabled && !(endpoint && origin(endpoint))) return { state: "unknown" }
+            return { state: "accepted", endpoint }
+          }),
+        )
+      }),
+      Effect.timeout("5 seconds"),
+    )
+}
 
 function modelsKey(
   connection: Parameters<typeof IntegrationConnection.key>[0],

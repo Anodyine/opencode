@@ -18,7 +18,9 @@ export default Runtime.handler(Commands.commands.auth.commands.list, (input) =>
 
 const list = Effect.fn("cli.auth.list")(function* (input) {
   const client = yield* createClient()
-  const integrations = (yield* loadIntegrations(client)).filter((integration) => integration.connections.length > 0)
+  const integrations = (yield* loadIntegrations(client, { waitForAccount: true })).filter(
+    (integration) => integration.connections.length > 0,
+  )
   if (input.format === "json") {
     process.stdout.write(
       JSON.stringify(
@@ -34,11 +36,17 @@ const list = Effect.fn("cli.auth.list")(function* (input) {
     return
   }
   const rows = integrations.flatMap((integration) =>
-    integration.connections.map((connection) => ({
-      integration: integration.name,
-      source: connection.type === "credential" ? connection.label : connection.name,
-      type: connection.type === "credential" ? "stored" : "environment",
-    })),
+    integration.connections.map((connection) => {
+      const copilot = connection.type === "credential" ? connection.experimental?.copilot : undefined
+      const type = connection.type === "credential" ? "stored" : "environment"
+      return {
+        integration: integration.name,
+        source: connection.type === "credential" ? connection.label : connection.name,
+        type: copilot
+          ? [type, copilot.domain, copilot.state, connection.status?.message].filter(Boolean).join("  ")
+          : type,
+      }
+    }),
   )
   if (rows.length === 0) {
     process.stdout.write("No authenticated integrations" + EOL)

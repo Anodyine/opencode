@@ -119,6 +119,23 @@ opencode auth list
 opencode auth switch anthropic work
 ```
 
+For a saved GitHub Copilot login, check the sign-in domain and the result of the latest account lookup.
+Use standalone mode to start a fresh lookup for the active account.
+
+```bash
+opencode auth list --standalone --format json
+```
+
+Each saved Copilot OAuth connection includes `experimental.copilot` with the login `domain`, the API origin
+(`apiEndpoint`) and a `state`. GitHub.com and GitHub Enterprise can use the same API origin. Use the domain
+to tell the sign-ins apart.
+
+- `accepted` means the account lookup succeeded. It does not establish a subscription plan.
+- `rejected` means GitHub returned HTTP 401, `expired` means the saved expiry has passed, and `no_access` means
+  GitHub explicitly denied chat access. Each sets `status.status` to `needs_auth` and leaves the saved login in place.
+- `unchecked` means the account is inactive. `checking` means the lookup is still running when the command
+  stops waiting. `unknown` means the lookup was inconclusive. None of these confirms a working login.
+
 Remove a saved account with `auth logout`. Both commands open pickers when their arguments are omitted. Without an
 interactive terminal, pass both the integration and the account's label or credential ID.
 

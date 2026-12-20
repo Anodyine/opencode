@@ -25,6 +25,16 @@ export const CredentialInfo = Schema.Struct({
   status: optional(Status),
   experimental: optional(
     Schema.Struct({
+      copilot: optional(
+        Schema.Struct({
+          domain: optional(Schema.String),
+          apiEndpoint: optional(Schema.String),
+          state: Schema.Literals(["unchecked", "checking", "unknown", "accepted", "rejected", "expired", "no_access"]),
+        }),
+      ).annotate({
+        description:
+          "Experimental: may change without compatibility guarantees. Copilot sign-in domain, API origin and account lookup result. Only the selected account is checked.",
+      }),
       identity: optional(Schema.String).annotate({
         description:
           "Experimental: may change without compatibility guarantees. The identity this sign-in belongs to, shared by every provider and MCP server that uses it, so removing it signs all of them out.",
