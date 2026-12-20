@@ -507,7 +507,6 @@ const layer = Layer.effect(
         ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
         methods: offered(data, entry),
         connections: connections.map((connection) => {
-          if (connection.type === "credential" && connection.experimental?.renewal) return connection
           const status = statuses.get(statusKey(entry.ref.id, connection))
           return status ? { ...connection, status } : connection
         }),

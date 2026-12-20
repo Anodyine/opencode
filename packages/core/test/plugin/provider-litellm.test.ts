@@ -630,7 +630,8 @@ describe("LiteLLMPlugin", () => {
         yield* TestClock.adjust("10 minutes")
         const connection = yield* eventually(
           integrations.get(integrationID).pipe(Effect.map((integration) => integration?.connections[0])),
-          (value) => value?.status !== undefined,
+          // The shared renewal marker is visible before the issuer replies. Wait for the provider's refusal.
+          (value) => value?.status?.message.startsWith("LiteLLM refused") === true,
         )
         expect(connection?.status).toEqual({
           status: "needs_auth",
