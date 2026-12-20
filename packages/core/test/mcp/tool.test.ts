@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
+import { Credential } from "@opencode/core/credential"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
@@ -154,6 +155,29 @@ describe("MCP tools", () => {
       expect(codemode("fixture", "typed")).toEqual({ idempotent: true })
       expect(codemode("fixture", "result")).toBe(true)
       expect(codemode("direct", "echo")).toBe(false)
+    }),
+  )
+
+  it.live("rechecks a rotating login after permission and before MCP dispatch", () =>
+    Effect.gen(function* () {
+      const { server, call, decision } = yield* setup
+      const granted = yield* Deferred.make<void>()
+      const waiting = yield* Deferred.make<void>()
+      decision.current = Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Deferred.await(granted)))
+      let suspended = false
+      const check = Effect.suspend(() => (suspended ? Effect.fail(new Credential.RefreshInterrupted()) : Effect.void))
+      const job = yield* call("direct_echo").pipe(
+        Effect.provideService(Credential.CurrentAdmission, { check, enter: check }),
+        Effect.forkScoped,
+      )
+      yield* Deferred.await(waiting)
+      suspended = true
+      yield* Deferred.succeed(granted, undefined)
+      expect(yield* Fiber.join(job)).toMatchObject({
+        status: "error",
+        error: { message: expect.stringContaining("Sign in again") },
+      })
+      expect(server.seen.calls).toEqual([])
     }),
   )
 

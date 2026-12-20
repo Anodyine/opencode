@@ -7216,6 +7216,8 @@ pub struct ConnectionCredentialInfoExperimentalCopilot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConnectionCredentialInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copilot: Option<ConnectionCredentialInfoExperimentalCopilot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,

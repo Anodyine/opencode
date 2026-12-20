@@ -25,6 +25,10 @@ export const CredentialInfo = Schema.Struct({
   status: optional(Status),
   experimental: optional(
     Schema.Struct({
+      renewal: optional(Schema.Literal("pending")).annotate({
+        description:
+          "Experimental: may change without compatibility guarantees. A single-use OAuth exchange has no confirmed replacement. Suspend work until it clears.",
+      }),
       copilot: optional(
         Schema.Struct({
           domain: optional(Schema.String),

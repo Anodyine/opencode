@@ -127,6 +127,8 @@ export interface Resolved {
   readonly ref: Ref
   /** The stored credential the route authenticates with. Unset for an environment key or an identity token. */
   readonly credentialID?: Credential.ID
+  /** Live authorization for actions derived from this model request, scoped to its rotating login. */
+  readonly admission?: Credential.Admission
   /** Catalog capabilities used to shape requests before provider lowering. */
   readonly capabilities: Capabilities
   /** Catalog pricing in dollars per million tokens. */
@@ -598,10 +600,8 @@ export const layer = Layer.effect(
       // Only an identity the provider names explicitly is used; one it doesn't define fails rather than falling back.
       const named = provider?.experimental?.identity
       const token = named === undefined ? undefined : yield* authorized(identities.token(named))
-      const connection =
-        token === undefined
-          ? yield* integrations.connection.active(provider?.integrationID ?? Integration.ID.make(selected.providerID))
-          : undefined
+      const integrationID = provider?.integrationID ?? Integration.ID.make(selected.providerID)
+      const connection = token === undefined ? yield* integrations.connection.active(integrationID) : undefined
       const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
       const selectedVariant = yield* withVariant(selected, variant)
       const headers = yield* authorized(identities.headers(selectedVariant.headers))
@@ -628,11 +628,12 @@ export const layer = Layer.effect(
         provider,
         credential,
         credentialID: connection?.type === "credential" ? connection.id : undefined,
+        integrationID,
         runtimeInfo,
       }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
-      const { provider, credential, credentialID, runtimeInfo } = yield* prepare(selected, variant)
+      const { provider, credential, credentialID, integrationID, runtimeInfo } = yield* prepare(selected, variant)
       // An enabled provider without a key is a keyless host: the package gets `apiKey: false` and builds no auth. AI SDK
       // packages read their own environment, so they keep their settings.
       const keyless =
@@ -654,6 +655,10 @@ export const layer = Layer.effect(
           ...(variant === undefined ? {} : { variant }),
         }),
         credentialID,
+        admission:
+          credentialID && credential?.type === "oauth"
+            ? yield* integrations.admission(integrationID, credentialID, credential)
+            : undefined,
         capabilities: selected.capabilities,
         cost: selected.cost,
         limit: selected.limit,

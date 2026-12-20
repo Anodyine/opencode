@@ -41,10 +41,15 @@ const it = testEffect(
 
 for (const fixture of [
   { finish: "stop", lastStep: false },
+  { finish: "stop", lastStep: false, suspended: true },
   { finish: "content-filter", lastStep: false },
   { finish: "stop", lastStep: true },
 ] as const) {
-  it.effect(`settles ${fixture.finish} on ${fixture.lastStep ? "last" : "regular"} step`, () =>
+  const suspended = "suspended" in fixture
+  const name = suspended
+    ? "rejects a tool response after its login was suspended"
+    : `settles ${fixture.finish} on ${fixture.lastStep ? "last" : "regular"} step`
+  it.effect(name, () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
       const llm = yield* TestLLM.Test
@@ -114,7 +119,15 @@ for (const fixture of [
           sessionID,
           assistantMessageID,
           agent: Agent.defaultID,
-          model,
+          model: suspended
+            ? {
+                ...model,
+                admission: {
+                  check: Effect.fail(new Error("renewal suspended")),
+                  enter: Effect.die("must not dispatch"),
+                },
+              }
+            : model,
           prepared: {
             retry: () => Effect.void,
             request: ai.request({ model: model.model, prompt: "Run one tool" }),
@@ -133,6 +146,12 @@ for (const fixture of [
           recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
+      if (suspended) {
+        expect(Exit.isFailure(result)).toBe(true)
+        expect(String(result)).toContain("renewal suspended")
+        expect(executions).toBe(0)
+        return
+      }
       expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")
       expect(executions).toBe(fixture.lastStep ? 0 : 1)
       if (Exit.isSuccess(result))

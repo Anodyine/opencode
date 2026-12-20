@@ -22831,6 +22831,10 @@
           "experimental": {
             "type": "object",
             "properties": {
+              "renewal": {
+                "type": "string",
+                "enum": ["pending"]
+              },
               "copilot": {
                 "type": "object",
                 "properties": {

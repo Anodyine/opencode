@@ -21,3 +21,16 @@ test("Copilot status encodes only available public fields and keeps older creden
   }
   expect(encode(decode(rejected))).toStrictEqual(rejected)
 })
+
+test("an interrupted renewal reports the condition without exposing the stored claim", () => {
+  const saved = { type: "credential", id: Credential.ID.make("cred_example"), label: "Work", method: "oauth" } as const
+  const wire = Schema.encodeSync(Connection.CredentialInfo)
+  const read = Schema.decodeUnknownSync(Connection.CredentialInfo)
+  const pending = {
+    ...saved,
+    experimental: { renewal: "pending" as const },
+    status: { status: "needs_auth" as const, message: "Sign in again." },
+  }
+  expect(wire(read({ ...pending, refreshPending: "private marker" }))).toStrictEqual(pending)
+  expect(wire({ ...saved, experimental: { renewal: undefined } })).toStrictEqual({ ...saved, experimental: {} })
+})

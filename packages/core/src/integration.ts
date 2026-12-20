@@ -199,6 +199,12 @@ export type Editor = {
 }
 
 export interface Interface extends State.Transformable<Editor> {
+  /** Bind model work to the rotating grant used to construct it. */
+  readonly admission: (
+    integrationID: ID,
+    id: Credential.ID,
+    value: Credential.OAuth,
+  ) => Effect.Effect<Credential.Admission | undefined>
   /** Revision of integration definitions; credential values remain owned by Credential. */
   readonly revision: () => number
   /** Registers a scoped transform over the integration registry. */
@@ -465,6 +471,15 @@ const layer = Layer.effect(
           .map((item) => {
             const connection = credential(item)
             if (!describe || item.value.type !== "oauth") return connection
+            if (item.refreshPending)
+              return {
+                ...connection,
+                experimental: { renewal: "pending" as const },
+                status: {
+                  status: "needs_auth" as const,
+                  message: "OAuth renewal is incomplete. Wait for it to finish. If interrupted, sign in again.",
+                },
+              }
             const method = entry?.implementations.get(item.value.methodID)
             return { ...connection, ...method?.describe?.(item.id, item.value, item === active) }
           })
@@ -492,6 +507,7 @@ const layer = Layer.effect(
         ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
         methods: offered(data, entry),
         connections: connections.map((connection) => {
+          if (connection.type === "credential" && connection.experimental?.renewal) return connection
           const status = statuses.get(statusKey(entry.ref.id, connection))
           return status ? { ...connection, status } : connection
         }),
@@ -807,6 +823,11 @@ const layer = Layer.effect(
       transform: state.transform,
       reload: state.reload,
       revision: state.revision,
+      admission: (integrationID, id, value) => {
+        if (implementationFor(integrationID, value.methodID)?.rotatingRefresh)
+          return credentials.admission(integrationID, id, value)
+        return Effect.undefined
+      },
       get: Effect.fn("Integration.get")(function* (id) {
         const entry = state.get().integrations.get(id)
         if (!entry) return undefined

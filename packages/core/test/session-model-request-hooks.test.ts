@@ -129,6 +129,31 @@ describe("SessionModelRequest HTTP hooks", () => {
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
+  it.effect("checks the login again before sending a prepared model or title request", () =>
+    Effect.gen(function* () {
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      let suspended = false
+      const check = Effect.suspend(() => (suspended ? Effect.fail(new Error("renewal suspended")) : Effect.void))
+      for (const kind of KINDS) {
+        suspended = false
+        const prepared = yield* requests[kind]({
+          session,
+          agent: Agent.ID.make("build"),
+          model: { ...model, admission: { check, enter: check } },
+          system: [],
+          messages: [],
+        })
+        suspended = true
+        const http = prepared.options.http
+        if (!http) throw new Error("missing admission check")
+        const error = yield* http(HttpClientRequest.post("https://example.test/model"), () =>
+          Effect.die("sent after suspension"),
+        ).pipe(Effect.flip)
+        expect(error.message).toContain("renewal suspended")
+      }
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
   it.effect("sends a kept request's original body and a replaced request's new body", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service

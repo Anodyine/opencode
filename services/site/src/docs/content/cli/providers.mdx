@@ -143,8 +143,15 @@ interactive terminal, pass both the integration and the account's label or crede
 opencode auth logout anthropic work
 ```
 
-If OpenCode reports an interrupted OAuth refresh, sign in again. The provider may have consumed the previous
-refresh token before OpenCode could save its replacement. Restarting the server cannot recover that login.
+For a single-use OAuth refresh, `opencode auth list --standalone --format json` reports
+`experimental.renewal` as `pending` and `status.status` as `needs_auth` until OpenCode saves a replacement.
+Pause work for that account. Check again after a running exchange finishes. If renewal was interrupted,
+sign in again. Restarting cannot recover a grant the provider may have consumed.
+
+OpenCode checks the login again before sending HTTP model requests and dispatching MCP calls. An MCP
+call already admitted can finish before renewal begins. A response from an old grant cannot start a new
+MCP call after the grant changes. Start a fresh turn after signing in. If a call was interrupted, check
+its result with the server before repeating it. Cancellation cannot undo a committed change.
 
 In the TUI, `/connect` provides the same add, activate, rename, and delete operations for saved accounts.
 

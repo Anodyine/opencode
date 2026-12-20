@@ -119,6 +119,45 @@ describe("Credential.refresh", () => {
     }),
   )
 
+  it.live("drains an admitted operation before spending its grant and refuses stale calls after renewal", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const id = yield* create
+      const original = oauth("old-access", "old-refresh", 1)
+      const grant = yield* credentials.admission(Integration.ID.make("test"), id, original)
+      const entered = yield* Deferred.make<void>()
+      const finish = yield* Deferred.make<void>()
+      const events: string[] = []
+      const operation = yield* Effect.gen(function* () {
+        yield* grant.enter
+        events.push("admitted")
+        yield* Deferred.succeed(entered, undefined)
+        yield* Deferred.await(finish)
+        events.push("settled")
+      }).pipe(Effect.scoped, Effect.forkScoped)
+      yield* Deferred.await(entered)
+      const next = oauth("new-access", "replacement", Number.MAX_SAFE_INTEGER)
+      const renewal = yield* credentials
+        .refresh(id, {
+          rotating: true,
+          stale: always,
+          refresh: () =>
+            Effect.sync(() => {
+              events.push("exchange")
+              return next
+            }),
+        })
+        .pipe(Effect.forkScoped({ startImmediately: true }))
+      yield* Deferred.succeed(finish, undefined)
+      yield* Fiber.join(operation)
+      yield* Fiber.join(renewal)
+      expect(events).toEqual(["admitted", "settled", "exchange"])
+      expect(yield* grant.enter.pipe(Effect.scoped, Effect.flip)).toBeInstanceOf(Error)
+      const fresh = yield* credentials.admission(Integration.ID.make("test"), id, next)
+      yield* fresh.enter.pipe(Effect.scoped)
+    }),
+  )
+
   it.effect("saves the refreshed value", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service

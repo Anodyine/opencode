@@ -1080,6 +1080,7 @@ export type ConnectionCredentialInfo = {
   method: "key" | "oauth" | "external"
   status?: ConnectionStatus
   experimental?: {
+    renewal?: "pending"
     copilot?: {
       domain?: string
       apiEndpoint?: string

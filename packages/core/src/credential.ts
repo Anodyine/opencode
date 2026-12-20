@@ -1,13 +1,14 @@
 export * as Credential from "./credential.js"
 
 import { and, asc, desc, eq, sql, type SQL } from "drizzle-orm"
-import { Cause, Clock, Context, Duration, Effect, Equal, Fiber, Layer, Schema } from "effect"
+import { Cause, Clock, Context, Duration, Effect, Equal, Fiber, Layer, Schema, type Scope } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { CredentialLegacy } from "@opencode/schema/credential-legacy"
 import { Integration } from "@opencode/schema/integration"
 import { Database } from "./database/database.js"
 import { Bus } from "./bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { Hash } from "@opencode/util/hash"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { CredentialTable } from "./credential/sql.js"
 import { ErrorSummary } from "./util/error-summary.js"
@@ -47,7 +48,19 @@ export class RefreshInterrupted extends Error {
   }
 }
 
+/** Bound to one rotating grant. Never persist this capability in session history. */
+export interface Admission {
+  readonly check: Effect.Effect<void, Error>
+  /** Hold the renewal lock for the lifetime of one admitted MCP operation. */
+  readonly enter: Effect.Effect<void, Error, Scope.Scope>
+}
+
+export const CurrentAdmission = Context.Reference<Admission | undefined>("@opencode/Credential/Admission", {
+  defaultValue: () => undefined,
+})
+
 export interface Interface {
+  readonly admission: (integrationID: Integration.ID, id: ID, value: OAuth) => Effect.Effect<Admission>
   /** Returns every stored credential. */
   readonly all: () => Effect.Effect<Info[]>
   /** Returns stored credentials belonging to one integration. */
@@ -153,6 +166,7 @@ const layer = Layer.effect(
           Effect.orDie,
         )
 
+    const lockKey = (id: ID) => `credential-refresh:${id}`
     const lock = (id: ID, operation: Effect.Effect<OAuth | undefined, unknown>) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -161,7 +175,7 @@ const layer = Layer.effect(
           // The global scope owns the operation, not the first Session or Location waiting for it.
           // The file lock extends this to other processes sharing the database.
           const fiber = yield* operation.pipe(
-            flock.withLock(`credential-refresh:${id}`, database.credentials?.locks),
+            flock.withLock(lockKey(id), database.credentials?.locks),
             Effect.ensuring(Effect.sync(() => pending.delete(id))),
             Effect.forkIn(scope),
           )
@@ -203,6 +217,35 @@ const layer = Layer.effect(
     })
 
     const service: Interface = Service.of({
+      admission: (integrationID, id, value) =>
+        Effect.sync(() => {
+          // The ID alone survives a successful rotation. An old response must never inherit the replacement grant.
+          const generation = Hash.sha256(value.refresh)
+          const check = Effect.gen(function* () {
+            const row = yield* db
+              .select()
+              .from(CredentialTable)
+              .where(eq(CredentialTable.integration_id, integrationID))
+              .orderBy(desc(CredentialTable.active), desc(CredentialTable.time_created), desc(CredentialTable.id))
+              .get()
+              .pipe(Effect.orDie)
+            const active = row && stored(row)
+            if (active?.refreshPending) return yield* Effect.fail(new RefreshInterrupted())
+            if (
+              active?.id !== id ||
+              active.value.type !== "oauth" ||
+              !active.value.refresh ||
+              Hash.sha256(active.value.refresh) !== generation
+            )
+              return yield* Effect.fail(new Error("The login changed during this turn. Start a new turn."))
+          })
+          // A stale caller can refuse immediately. Check again after acquisition in case a renewal won the race.
+          const enter = check.pipe(
+            Effect.andThen(flock.acquire(lockKey(id), database.credentials?.locks)),
+            Effect.andThen(check),
+          )
+          return { check, enter }
+        }),
       refresh: Effect.fn("Credential.refresh")((id, input) =>
         lock(
           id,

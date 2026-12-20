@@ -147,16 +147,40 @@ it.effect("requires a new sign-in after a rotating refresh times out", () =>
       value: Credential.OAuth.make({ type: "oauth", methodID, access: "old", refresh: "grant", expires: 1 }),
     })
     const connection = { type: "credential" as const, id: saved.id, label: saved.label, method: "oauth" as const }
+    if (saved.value.type !== "oauth") throw new Error("expected OAuth")
+    const admission = yield* services.a.admission(integrationID, saved.id, saved.value)
+    if (!admission) throw new Error("missing rotating admission")
     const attempt = services.a.connection.resolve(connection).pipe(Effect.flip)
     const first = yield* attempt.pipe(Effect.forkScoped)
     yield* Deferred.await(entered)
     yield* Effect.yieldNow
+    const blocked = yield* admission.check.pipe(Effect.flip)
+    expect(blocked.message).toContain("Sign in again")
+    const entry = (yield* services.a.get(integrationID))?.connections[0]
+    expect(entry).toMatchObject({ status: { status: "needs_auth" }, experimental: { renewal: "pending" } })
+    expect(JSON.stringify(entry)).not.toContain("grant")
     yield* TestClock.adjust("30 seconds")
     expect(yield* Fiber.join(first)).toBeInstanceOf(Integration.AuthorizationError)
     const cold = yield* services.b.connection.resolve(connection).pipe(Effect.flip)
     expect(cold.message).toContain("Sign in again")
     expect((yield* attempt).message).toContain("Sign in again")
     expect(attempts).toEqual(["grant"])
+    expect((yield* services.a.get(integrationID))?.connections[0]).toMatchObject({
+      experimental: { renewal: "pending" },
+    })
+    const next = Credential.OAuth.make({
+      type: "oauth",
+      methodID,
+      access: "next",
+      refresh: "replacement",
+      expires: Number.MAX_SAFE_INTEGER,
+    })
+    yield* services.credentials.update(saved.id, { value: next })
+    expect(yield* admission.check.pipe(Effect.flip)).toBeInstanceOf(Error)
+    expect((yield* services.a.get(integrationID))?.connections[0]?.status).toBeUndefined()
+    const current = yield* services.a.admission(integrationID, saved.id, next)
+    if (!current) throw new Error("missing fresh admission")
+    yield* current.check
   }),
 )
 

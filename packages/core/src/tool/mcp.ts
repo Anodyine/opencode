@@ -8,6 +8,7 @@ import { isRecord } from "@opencode/util/record"
 import type { Session } from "@opencode/schema/session"
 import { extension } from "mime-types"
 import { Bus } from "../bus.js"
+import { Credential } from "../credential.js"
 import { Flag } from "../flag.js"
 
 import { Mcp } from "../mcp/index.js"
@@ -109,7 +110,9 @@ export const layer = Layer.effect(
                       metadata: { input: input ?? {} },
                       ...Permission.invocation(context),
                     })
-                    const result = yield* mcp
+                    // A permission decision can take arbitrarily long. Drain an admitted call before renewal starts.
+                    const admission = yield* Credential.CurrentAdmission
+                    const call = mcp
                       .callTool({
                         server: tool.server,
                         name: tool.name,
@@ -123,6 +126,14 @@ export const layer = Layer.effect(
                           "MCP.ToolCallError": (error) => new ToolFailure({ message: error.message }),
                         }),
                       )
+                    const result = yield* admission
+                      ? Effect.scoped(
+                          admission.enter.pipe(
+                            Effect.mapError((error) => new ToolFailure({ message: error.message })),
+                            Effect.andThen(call),
+                          ),
+                        )
+                      : call
                     if (result.isError) {
                       const text = result.content
                         .flatMap((part) => (part.type === "text" ? [part.text] : []))

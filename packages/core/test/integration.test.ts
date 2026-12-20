@@ -21,6 +21,7 @@ const failingCredentialNode = makeGlobalNode({
   layer: Layer.succeed(
     Credential.Service,
     Credential.Service.of({
+      admission: () => Effect.die("unused Credential.admission"),
       refresh: () => Effect.die("unused Credential.refresh"),
       all: () => Effect.succeed([]),
       list: () => Effect.succeed([]),

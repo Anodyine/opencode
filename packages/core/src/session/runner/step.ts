@@ -5,6 +5,7 @@ import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
+import { Credential } from "../../credential.js"
 import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -126,10 +127,11 @@ export const make = Effect.gen(function* () {
     // A daemon ticket, or with full_codemode a planned Code Mode handoff that issued no ticket: either leaves the
     // interrupted step as a crash would for the next server to settle.
     const handingOff = () => input.handoffPrepared?.() === true
+    const admission = input.model.admission
     const executeTool = (call: ToolCall, cancel: Cancel) => {
       if (input.lastStep && call.name !== input.endsTurnTool)
         return new Tool.Error({ message: "Tools are disabled on the last step." })
-      return input.prepared.executeTool({
+      const operation = input.prepared.executeTool({
         sessionID: input.sessionID,
         agent: input.agent,
         messageID: input.assistantMessageID,
@@ -137,6 +139,7 @@ export const make = Effect.gen(function* () {
         progress: (update) => publisher.progress(call.id, update),
         cancel: cancel.effect,
       })
+      return admission ? Effect.provideService(operation, Credential.CurrentAdmission, admission) : operation
     }
 
     // Provider and tool fibers retain per-source order without a shared writer queue.
@@ -151,6 +154,9 @@ export const make = Effect.gen(function* () {
           if (publisher.providerFailed()) return
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
+          // A tool-bearing response can arrive long after dispatch, even after a different process lost a renewal.
+          if (admission && (event.type === "tool-call" || event.type === "finish"))
+            yield* admission.check.pipe(Effect.mapError(SessionModelRequest.authenticationError))
           yield* publisher.publish(event)
           if (firstOutputAt === undefined && publisher.outputStarted()) firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return

@@ -2,6 +2,7 @@ export * as SessionModelRequest from "./model-request.js"
 
 import {
   ai,
+  AIError,
   AssistantMessage,
   GenerationOptions,
   type GenerationOptionsFields,
@@ -70,6 +71,10 @@ const ESTIMATE_ERROR = 0.15
 const WINDOW_HEADROOM = 0.01
 // Never ask for less; only reachable with automatic compaction off, since it keeps the window from filling this far.
 const OUTPUT_TOKEN_MIN = 1_024
+
+/** A rejected admission is a terminal authentication failure, including in HTTP middleware. */
+export const authenticationError = (error: Error) =>
+  new AIError({ reason: new AIError.Authentication({ message: error.message }) })
 
 export type InteractionError = Permission.DeclinedError | Permission.CancelledError | QuestionTool.CancelledError
 /** Tool failures and interactions that stop the step or require a new Location. */
@@ -571,6 +576,19 @@ export const layer = Layer.effect(
       })
 
       const prepared = yield* provider(scope, session.projectID, base)
+      const admission = model.admission
+      const http = prepared.options.http
+      // Model selection can precede a renewal in another worker. Recheck on each HTTP attempt, after hooks.
+      const guarded: StreamOptions["http"] =
+        admission &&
+        ((req, send) => {
+          const dispatch: typeof send = (request) =>
+            admission.check.pipe(
+              Effect.mapError(authenticationError),
+              Effect.andThen(() => send(request)),
+            )
+          return http ? http(req, dispatch) : dispatch(req)
+        })
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.
       const interceptor: SessionModelTransport.Interceptor | undefined =
@@ -600,6 +618,7 @@ export const layer = Layer.effect(
         request: prepared.request,
         options: {
           ...prepared.options,
+          ...(guarded && { http: guarded }),
           ...(interceptor
             ? {
                 webSocket: {
