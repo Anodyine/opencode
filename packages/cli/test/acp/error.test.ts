@@ -15,6 +15,26 @@ describe("acp errors", () => {
     expect(serialized).not.toContain("oauth refresh token")
     expect(serialized).not.toContain("stack")
   })
+
+  test("preserves actionable provider auth messages on AuthRequiredError", () => {
+    const specific = ACPError.toRequestError(
+      new ACPError.AuthRequiredError({
+        safeMessage: "This ChatGPT sign-in has expired or was revoked. Connect again.",
+      }),
+    )
+    expect(specific.code).toBe(-32000)
+    expect(specific.message).toBe(
+      "Authentication required: This ChatGPT sign-in has expired or was revoked. Connect again.",
+    )
+
+    const fallback = ACPError.toRequestError(new ACPError.AuthRequiredError({}))
+    expect(fallback.code).toBe(-32000)
+    expect(fallback.message).toBe("Authentication required: provider authentication required")
+
+    const blank = ACPError.toRequestError(new ACPError.AuthRequiredError({ safeMessage: "   " }))
+    expect(blank.code).toBe(-32000)
+    expect(blank.message).toBe("Authentication required: provider authentication required")
+  })
 })
 
 describe("acp error boundary over the wire", () => {

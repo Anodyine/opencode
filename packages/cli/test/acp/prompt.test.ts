@@ -430,7 +430,7 @@ describe("acp prompt turns over the wire", () => {
     [
       "an execution auth failure",
       (sessionID) => failed(sessionID, { type: "provider.auth", message: "missing key" }),
-      { code: -32000 },
+      { code: -32000, message: "Authentication required: missing key" },
     ],
     [
       "a step auth failure",
@@ -440,7 +440,12 @@ describe("acp prompt turns over the wire", () => {
           assistantMessageID: "msg_auth",
           error: { type: "provider.auth", message: "expired" },
         }),
-      { code: -32000 },
+      { code: -32000, message: "Authentication required: expired" },
+    ],
+    [
+      "an auth failure without a message",
+      (sessionID) => failed(sessionID, { type: "provider.auth", message: "" }),
+      { code: -32000, message: "Authentication required: provider authentication required" },
     ],
     [
       "another execution failure",
